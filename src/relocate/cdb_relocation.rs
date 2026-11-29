@@ -193,7 +193,7 @@ fn find_link_skip_reason(target_cdb: &Path, donor_cdb: &Path, request: &CdbReloc
 }
 
 /// A target outside git counts as untracked; any other git failure is an error, so the file is not
-/// overwritten.
+/// overwritten. That includes git failing to start, even for a target outside every repository.
 fn is_tracked_in_target(target_cdb: &Path, target_root: &Path) -> Result<bool> {
     let git = GitRepo::new(target_root);
     if !git.is_in_repository()? {
