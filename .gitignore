@@ -4,3 +4,5 @@
 /vscode/out
 /vscode/bin
 *.vsix
+/vscode/.node
+/vscode/.node.*
