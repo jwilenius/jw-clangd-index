@@ -2,10 +2,21 @@
 
 # jw-clangd-index
 
-Copies a clangd background index from one git worktree to another, so a new worktree starts with a full index instead of a cold reindex.
+Copies a clangd background index from one git worktree (the donor) to another, so a new worktree starts with a full index instead of a cold reindex.
+Run `jw-clangd-index relocate` in the new worktree; see [Quick start](#quick-start).
 
-clangd stores absolute paths in every shard of `.cache/clangd/index` and names each shard after a hash of its file's path.
-A fresh worktree therefore gets no use from another checkout's index, and indexing a large project again takes a long time.
+On one 4-core machine (clangd 23, 8 jobs, one commit pair per project), the new worktree had a ready index much sooner:
+
+| Project | Translation units (TUs) | Relocate, then clangd reindexes what differs | Fresh index |
+| --- | --- | --- | --- |
+| DuckDB | 2552 | about 30 s (30 TUs reindexed) | about 54 min |
+| abseil | 424 | 6.9 s (10 TUs reindexed) | 193 s |
+
+The saving depends on how many files differ between the donor and the new worktree.
+
+clangd stores its background index in `.cache/clangd/index` as one file, a shard, per indexed source or header file.
+Each shard holds absolute paths, and its name is a hash of its file's path.
+A fresh worktree therefore gets no use from another checkout's index.
 `jw-clangd-index` rewrites the paths and renames the shards, so clangd reindexes only the files that differ.
 
 ## Install
@@ -67,7 +78,7 @@ jw-clangd-index relocate [--from DONOR_ROOT] [--to TARGET_ROOT] [--map OLD=NEW].
   When git fails in a target inside a repository, the tool cannot tell whether git tracks the file, so it does not write the database and the summary reports the action as failed with git's error.
 - With `--no-relocate-cdb`, it warns when the target has no compilation database, because clangd then ignores the index.
 - `--dry-run` does everything in memory and writes nothing.
-- The summary on stdout lists the donor, the target, the shard counts, the failures, the compilation database action and the translation units (TUs) clangd is predicted to reindex.
+- The summary on stdout lists the donor, the target, the shard counts, the failures, the compilation database action and the TUs clangd is predicted to reindex.
 - `--json` prints the summary as one JSON object instead, with these fields:
   - `is_dry_run`.
   - `donor_root`, and `donor_changed_files` (`null` with `--from`).
