@@ -5,7 +5,7 @@
 Copies a clangd background index from one git worktree (the donor) to another, so a new worktree starts with a full index instead of a cold reindex.
 Run `jw-clangd-index relocate` in the new worktree; see [Quick start](#quick-start).
 
-On one 4-core machine (clangd 23, 8 jobs, one commit pair per project), the new worktree had a ready index much sooner:
+Time to a ready index in a new worktree, measured on one 4-core machine (clangd 23, 8 jobs, one commit pair per project):
 
 | Project | Translation units (TUs) | Relocate, then clangd reindexes what differs | Fresh index |
 | --- | --- | --- | --- |
