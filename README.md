@@ -21,6 +21,13 @@ A fresh worktree therefore gets no use from another checkout's index.
 
 ## Install
 
+Each [GitHub Release](https://github.com/jwilenius/jw-clangd-index/releases) has a CLI archive `jw-clangd-index-X.Y.Z-<triple>.tar.gz` for `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl`, `x86_64-apple-darwin` and `aarch64-apple-darwin`.
+The archive holds the binary, `LICENSE` and `THIRD-PARTY-NOTICES.txt`.
+Unpack it and put `jw-clangd-index` on your `PATH`.
+The Linux binaries are static, so they run on any distribution.
+
+To build from source instead, run this command:
+
 ```sh
 cargo install --path .
 ```
@@ -218,6 +225,8 @@ A readable database entry without a shard is reported separately, as clangd inde
 - Relocated compilation databases are pretty-printed with object keys sorted.
 
 ## Development / E2E
+
+[DEVELOPMENT.md](DEVELOPMENT.md) describes CI, releases and Marketplace publishing.
 
 Scripts in the shared script library (`~/projects/ai-config/tmp/script-library/`) check the tool against real clangd:
 

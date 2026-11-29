@@ -148,16 +148,15 @@ It runs `cargo build --release --target <triple>` in the parent directory, delet
 `THIRD-PARTY-NOTICES.txt` holds the licenses of the Rust crates in the bundled binary; `npm run notices` regenerates it with `cargo-about`, and CI fails when it is out of date.
 Install it with `code --install-extension jw-clangd-index-<target>-0.1.0.vsix`.
 CI (`.github/workflows/ci.yml`) packages all six targets, testing the three it can run natively (`linux-x64`, `linux-arm64`, `darwin-arm64`), and uploads each `.vsix` as artifact `jw-clangd-index-<target>-vsix`.
+A development build is named `jw-clangd-index-<target>-dev-<commit>.vsix`, after its 7-character commit hash.
 Each Linux job packages its binary for the matching Alpine target too, so nothing is built twice.
 
-## Publishing (not yet done)
+## Releases and publishing
 
-- Nothing is published yet; the CI workflow (`.github/workflows/ci.yml`) only uploads each target's `.vsix` as artifact `jw-clangd-index-<target>-vsix`.
-- The extension id is `jwilenius.jw-clangd-index`: publisher `jwilenius` on the VS Code Marketplace, the same publisher as jw-differ.
-- Publishing would follow jw-differ: pushing a `vscode-vX.Y.Z` tag runs a workflow that publishes the tested `.vsix` with `vsce publish --oidc --packagePath <vsix>`.
-- That uses Marketplace Trusted Publishing, so no token is stored: publisher `jwilenius` needs a policy for repository `jw-clangd-index`, the workflow file and an environment `marketplace` limited to `vscode-v*` tags, and the job needs `id-token: write`.
-- Without Trusted Publishing, a repository secret `VSCE_PAT` (an Azure DevOps token with scope Marketplace: Manage) passed to `vsce publish` works instead.
-- Publishing would upload all six target `.vsix` files of one version, so the Marketplace offers each platform its own; Windows gets none.
+The extension id is `jwilenius.jw-clangd-index`, for publisher `jwilenius` on the VS Code Marketplace.
+A CI run started by hand on `main` releases when its Conventional Commits ask for it, and the GitHub Release carries the `.vsix` of all six targets.
+Pushing tag `vscode-vX.Y.Z` publishes those six files to the Marketplace through Trusted Publishing, so the Marketplace offers each platform its own, and Windows gets none.
+[DEVELOPMENT.md](https://github.com/jwilenius/jw-clangd-index/blob/main/DEVELOPMENT.md) describes the release gate, the scripts and the one-time setup.
 
 ## License
 
