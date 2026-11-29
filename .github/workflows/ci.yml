@@ -10,10 +10,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
-# Runs queue instead of overlapping, and a release in progress is never cancelled. A newer push replaces a run still
-# waiting in the queue.
+# Runs of one event queue instead of overlapping, and a run in progress is never cancelled. GitHub keeps one waiting run
+# per group and cancels it when a newer one arrives, so pushes and runs started by hand queue separately: a push never
+# replaces a waiting release run. Should push and release runs both release, the atomic push lets only one of them tag.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: false
 
 permissions:
