@@ -424,6 +424,30 @@ mod tests {
     }
 
     #[test]
+    fn fails_without_writing_when_target_worktree_gitdir_is_missing() {
+        let temp = tempfile::tempdir().unwrap();
+        let donor_root = temp.path().join("donor");
+        let target_root = temp.path().join("target");
+        write_donor_cdb(&donor_root);
+        fs::create_dir_all(&target_root).unwrap();
+        let missing_gitdir = temp.path().join("main/.git/worktrees/target");
+        fs::write(target_root.join(".git"), format!("gitdir: {}\n", missing_gitdir.display())).unwrap();
+        let path_map = path_map();
+        let request = CdbRelocationRequest {
+            donor_root: &donor_root,
+            target_root: &target_root,
+            path_map: &path_map,
+            is_overwrite: true,
+            is_dry_run: false,
+        };
+
+        let error = relocate_cdb(&request).unwrap_err();
+
+        assert!(error.to_string().contains("rev-parse"), "{error:#}");
+        assert!(!target_root.join("build/compile_commands.json").exists());
+    }
+
+    #[test]
     fn skips_link_to_donor_cdb() {
         let temp = tempfile::tempdir().unwrap();
         let donor_root = temp.path().join("donor");

@@ -18,8 +18,11 @@ const CONFIG_KEY_MISSING_EXIT_CODE: i32 = 1;
 const PATH_UNTRACKED_EXIT_CODE: i32 = 1;
 /// git exits with this code on every fatal error, including outside a repository.
 const FATAL_EXIT_CODE: i32 = 128;
-/// git's message outside a repository, in the C locale.
-const NOT_A_REPOSITORY_MESSAGE: &str = "not a git repository";
+/// The start of git's message outside a repository, in the C locale: `not a git repository (or any of
+/// the parent directories)` or `(or any parent up to mount point …)`. A linked worktree whose gitdir
+/// is gone fails with `not a git repository: <gitdir>` instead; it must not match, since its files may
+/// be tracked.
+const NOT_A_REPOSITORY_MESSAGE: &str = "not a git repository (or any";
 /// Variables git exports to hooks that point a git command at a repository, index or configuration
 /// regardless of `-C`; removed so every command reads the repository of its own directory.
 pub const REPOSITORY_ENV_VARS: [&str; 11] = [
