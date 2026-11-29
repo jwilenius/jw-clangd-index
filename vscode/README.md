@@ -64,6 +64,22 @@ Troubleshooting:
 - `relocate` times out after 10 minutes, `install-hook` after 30 seconds, and each git call after 15 seconds.
 - The extension is disabled in untrusted workspaces and in virtual workspaces.
 
+## Remote development
+
+Remote use has not been tested yet; this section follows the VS Code documentation and source.
+
+- The manifest declares `"extensionKind": ["workspace"]`, so over Remote-SSH, WSL and Dev Containers the extension installs and runs on the remote host, beside the files, git and clangd.
+  The local OS does not matter.
+- Each `.vsix` bundles the binary of one target, so it must match the remote host's platform and architecture.
+  Installing from the Marketplace, once the extension is [published](#publishing-not-yet-done), picks the build that matches the remote host.
+- VS Code does not check the target of a `.vsix` installed by hand, so install the one built for the remote, for example with `Extensions: Install from VSIX...` in the remote window.
+  With the wrong one, the bundled binary is missing and the extension falls back to `jw-clangd-index` on the remote's `PATH`.
+- Supported remotes are Linux (x64, arm64), including WSL, and macOS (x64, arm64).
+  Windows remotes are not supported, since there is no Windows build.
+  VS Code treats Alpine Linux as a platform of its own (`alpine-x64`, `alpine-arm64`), for which the Marketplace has no build.
+- Install the clangd extension on the remote as well.
+  The extension restarts clangd only when clangd runs in the same extension host, because `vscode.extensions.getExtension` does not see extensions of the other host.
+
 ## Commands
 
 | Command                                 | Action                                                                                                                 |
