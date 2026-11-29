@@ -29,7 +29,7 @@ export interface CdbSummary {
   readonly path: string | undefined;
   /** Why the database was not written, for `kept_tracked`, `skipped_link` and `failed`. */
   readonly reason: string | undefined;
-  /** Whether the target has a usable database after the run, without which clangd ignores the index; `undefined` from a CLI that predates the field. */
+  /** Whether the target has a readable database after the run, without which clangd ignores the index; `undefined` from a CLI that predates the field. */
   readonly targetHasCdb: boolean | undefined;
 }
 
@@ -210,7 +210,7 @@ function describeCdbWarning(summary: RelocationSummary): string {
   if (actionNote === undefined) {
     return isCdbMissing ? "; no compile_commands.json, so clangd ignores the index" : "";
   }
-  const consequence = isCdbMissing ? ", and clangd ignores the index until the worktree has a usable one" : "";
+  const consequence = isCdbMissing ? ", and clangd ignores the index until the worktree has a readable one" : "";
   return `; ${actionNote}${consequence}`;
 }
 

@@ -177,7 +177,7 @@ describe("describeRelocation", () => {
 
     assert.match(
       describeRelocation({ ...SUMMARY, cdb }),
-      /; relocating compile_commands.json failed: parsing compilation database, and clangd ignores the index until the worktree has a usable one$/,
+      /; relocating compile_commands.json failed: parsing compilation database, and clangd ignores the index until the worktree has a readable one$/,
     );
   });
 
@@ -193,7 +193,7 @@ describe("describeRelocation", () => {
     assert.match(describeRelocation(summary), /; compile_commands.json links outside the worktree, so nothing was written$/);
   });
 
-  it("warns that clangd ignores the index behind a skipped link without a usable database, also when the prediction failed", () => {
+  it("warns that clangd ignores the index behind a skipped link without a readable database, also when the prediction failed", () => {
     const cdb = {
       action: "skipped_link",
       path: "/work/feature/compile_commands.json",
@@ -204,7 +204,7 @@ describe("describeRelocation", () => {
 
     assert.match(
       describeRelocation(summary),
-      /; compile_commands.json links to the donor's database, so nothing was written, and clangd ignores the index until the worktree has a usable one$/,
+      /; compile_commands.json links to the donor's database, so nothing was written, and clangd ignores the index until the worktree has a readable one$/,
     );
   });
 
@@ -220,7 +220,7 @@ describe("describeRelocation", () => {
 
     assert.match(
       describeRelocation(summary),
-      /; compile_commands.json links to the donor's database, so nothing was written, and clangd ignores the index until the worktree has a usable one$/,
+      /; compile_commands.json links to the donor's database, so nothing was written, and clangd ignores the index until the worktree has a readable one$/,
     );
   });
 
