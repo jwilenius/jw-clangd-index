@@ -1,13 +1,17 @@
-name: Build, test and package
+name: Build, test, package and release
 
-# Every push to main checks the Rust crate and the VS Code extension and packages an installer for each Linux, Alpine
-# and macOS target. Nothing is tagged, released or published.
+# Every run checks the Rust crate and the VS Code extension, packages an installer for each Linux, Alpine and macOS
+# target and a CLI archive for each Rust target triple. A run started by hand on main (workflow_dispatch) also releases
+# when its Conventional Commits since the last release ask for one: it commits the version bump, tags it and publishes a
+# GitHub Release with every installer and archive. A push never releases; the release gate below says how to change
+# that. Pushes made with GITHUB_TOKEN start no workflow, so the release commit and tag do not run this again.
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
-# A newer push replaces a run still waiting in the queue.
+# Runs queue instead of overlapping, and a release in progress is never cancelled. A newer push replaces a run still
+# waiting in the queue.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
@@ -19,13 +23,29 @@ jobs:
   check:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    outputs:
+      version: ${{ steps.release-version.outputs.version }}
     steps:
       - uses: actions/checkout@v7.0.1
+        with:
+          # The release decision reads every commit and tag since the last release.
+          fetch-depth: 0
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: vscode/package-lock.json
+      # Release gate: only a run started by hand on main releases. To release on every push to main as well, drop
+      # `&& github.event_name == 'workflow_dispatch'` from the condition below; nothing else changes.
+      # Decided before any dependency code runs, so that code cannot change the decision; the checks below still gate
+      # the release.
+      - name: Decide release version
+        id: release-version
+        if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
+        # Assigned separately, so a failing script fails the step instead of reading as "no release".
+        run: |
+          version=$(node vscode/scripts/next-release-version.mjs)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       # Check the lockfile and registry signatures before any dependency install script runs.
       - working-directory: vscode
         run: npm run check:deps
@@ -104,9 +124,10 @@ jobs:
           npm run format:check
           npm test
 
-  # Linux binaries are static musl builds, so one runs on every distribution; each Linux job also packages that binary
-  # for its Alpine target. darwin-x64 is cross-built on an arm64 runner, where its tests cannot run.
-  package:
+  # Builds each binary once, for both its installers and its CLI archive. Linux binaries are static musl builds, so one
+  # runs on every distribution; each Linux job also packages that binary for its Alpine target. darwin-x64 is
+  # cross-built on an arm64 runner, where its tests cannot run.
+  build:
     needs: check
     strategy:
       fail-fast: false
@@ -132,30 +153,44 @@ jobs:
             is-native: true
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Install Rust toolchain
         run: |
           rustup toolchain install stable --profile minimal --target ${{ matrix.triple }}
           rustup default stable
-      - name: Test against the target
-        if: matrix.is-native
-        run: cargo test --target ${{ matrix.triple }}
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: '22'
           cache: npm
           cache-dependency-path: vscode/package-lock.json
+      # The binary and the installers carry the release version; the tag job commits the same change. cargo checks
+      # that the lockfile still matches, so the release builds from the lockfile it commits.
+      - name: Set release version
+        if: env.VERSION != ''
+        run: |
+          node vscode/scripts/set-release-version.mjs "$VERSION"
+          cargo metadata --locked --format-version 1 > /dev/null
+      # Development builds carry the last release's version, so name them by commit to avoid clashing with it.
+      - name: Name the packages
+        run: echo "LABEL=${VERSION:-dev-${GITHUB_SHA::7}}" >> "$GITHUB_ENV"
+      - name: Test against the target
+        if: matrix.is-native
+        run: cargo test --target ${{ matrix.triple }}
       - name: Package the extension
         working-directory: vscode
         run: |
           npm ci
-          npm run package -- --target ${{ matrix.target }}
+          npm run package -- --target ${{ matrix.target }} --out "jw-clangd-index-${{ matrix.target }}-$LABEL.vsix"
       # The release binary is already built, so cargo only checks that it is current.
       - name: Package the extension for Alpine
         if: matrix.alpine-target
         working-directory: vscode
-        run: npm run package -- --target ${{ matrix.alpine-target }}
+        run: npm run package -- --target ${{ matrix.alpine-target }} --out "jw-clangd-index-${{ matrix.alpine-target }}-$LABEL.vsix"
+      - name: Package the CLI
+        run: vscode/scripts/package-cli-archive.sh ${{ matrix.triple }} "$LABEL"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: jw-clangd-index-${{ matrix.target }}-vsix
@@ -169,3 +204,69 @@ jobs:
           path: vscode/jw-clangd-index-${{ matrix.alpine-target }}-*.vsix
           if-no-files-found: error
           retention-days: 30
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: jw-clangd-index-${{ matrix.triple }}-cli
+          path: target/archives/jw-clangd-index-*.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+  # The only jobs with write access; they run no dependency code. Tagging and publishing are separate jobs so that
+  # "Re-run failed jobs" can retry a failed publish without tagging again.
+  tag:
+    needs: [check, build]
+    if: needs.check.outputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      # Checks out the tested commit, not the current main.
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '22'
+      - name: Commit and tag release
+        run: |
+          # The version passed through a job that ran dependency code; accept only plain X.Y.Z.
+          if [[ ! "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Release version '$VERSION' is not plain X.Y.Z."
+            exit 1
+          fi
+          node vscode/scripts/set-release-version.mjs "$VERSION"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Cargo.toml Cargo.lock vscode/package.json vscode/package-lock.json
+          git commit -m "chore: release v$VERSION"
+          git tag -a "v$VERSION" -m "Release v$VERSION"
+      # Publishes the commit and tag together; if main moved during the run, neither remote ref changes and the run
+      # fails. Then start this workflow on main by hand again: it releases the newer commits too.
+      - name: Push release commit and tag
+        run: git push --atomic origin main "refs/tags/v$VERSION"
+
+  publish:
+    needs: [check, tag]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      # The installers of all six targets and the CLI archives of all four triples.
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: jw-clangd-index-*
+          merge-multiple: true
+          path: release-assets
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "v$VERSION" release-assets/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --verify-tag \
+            --title "v$VERSION" \
+            --generate-notes
