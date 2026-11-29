@@ -21,6 +21,24 @@ Windows is not supported, because the tool uses `std::os::unix`.
 Linux is tested end to end against real clangd.
 CI builds both macOS targets but runs the tests only for darwin-arm64, and neither target has been tested on a real Mac.
 
+## Quick start
+
+1. Let clangd index one worktree as usual, such as the main checkout.
+2. Create a worktree and relocate the index into it:
+
+   ```sh
+   git worktree add ../feature
+   cd ../feature && jw-clangd-index relocate
+   ```
+
+3. Open `../feature` in your editor; clangd loads the relocated shards and reindexes only the files that differ.
+
+To relocate automatically instead:
+
+- The [VS Code extension](#vs-code-extension) does it when a linked worktree opens; [vscode/README.md](vscode/README.md) says how to build and install it.
+- `install-hook` installs an optional `post-checkout` hook that does it on `git worktree add` (see [Hook workflow](#hook-workflow)).
+  The hook helps for worktrees used outside VS Code or created by agents.
+
 ## Usage
 
 ### relocate
@@ -100,13 +118,6 @@ A hook that this tool did not write is replaced only with `--force`.
 Without it, the error shows the line to add to that hook instead.
 Installing again replaces this tool's own hook.
 `--no-relocate-cdb` and `--keep-existing` make the hook pass the same flags to `relocate`.
-
-## Automating relocation
-
-Relocation can always be run by hand: `cd <new-worktree> && jw-clangd-index relocate`.
-The [VS Code extension](#vs-code-extension) does it automatically when a linked worktree opens.
-`install-hook` installs an optional `post-checkout` hook that does it on `git worktree add` (see [Hook workflow](#hook-workflow)).
-The hook helps for worktrees used outside VS Code or created by agents.
 
 ## Hook workflow
 
