@@ -1,0 +1,31 @@
+name: Dependency check
+
+# Packages are often reported malicious days after release, so recheck the locked versions of the VS Code extension's
+# npm tools weekly, not only on push.
+on:
+  schedule:
+    - cron: '23 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: vscode
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: vscode/package-lock.json
+      # Stricter than the release gate: a high advisory in a dev tool fails here, so it still gets noticed.
+      - run: npm run check:deps:all
+      # Signatures need installed packages; their install scripts never run in this job.
+      - run: npm ci --ignore-scripts
+      - run: scripts/check-signatures.sh

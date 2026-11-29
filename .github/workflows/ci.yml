@@ -18,9 +18,70 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: vscode/package-lock.json
+      # Check the lockfile and registry signatures before any dependency install script runs.
+      - working-directory: vscode
+        run: npm run check:deps
+      - working-directory: vscode
+        run: npm ci --ignore-scripts
+      # Retries a missing-key failure, which a stale registry CDN edge can cause, against the uncached registry host.
+      - id: signatures
+        working-directory: vscode
+        run: scripts/check-signatures.sh
+      # Records what this runner sees when the signature check fails; the failed check still fails the job.
+      - name: Show signature check diagnostics
+        if: failure() && steps.signatures.outcome == 'failure'
+        continue-on-error: true
+        working-directory: vscode
+        run: |
+          set +e
+          registry=$(npm config get registry)
+          registry=${registry%/}
+          cache=${npm_config_cache:-$HOME/.npm}
+          echo "node $(node --version), npm $(npm --version), registry $registry, cache $cache"
+          # The failing package from the check's log, e.g. "error postcss@8.5.32 has attestations but no ...".
+          package=$(sed -nE 's/.* error (@?[^@ ]+@[^ ]+) has .*/\1/p' "$cache"/_logs/*.log | head -n 1)
+          fetch() {
+            echo "::group::$1"
+            curl -sS -D - -o "$RUNNER_TEMP/response.json" "$registry$1"
+            jq -c "$2" "$RUNNER_TEMP/response.json"
+            echo "::endgroup::"
+          }
+          fetch /-/npm/v1/keys '.keys[] | {keyid, expires}'
+          if [ -n "$package" ]; then
+            fetch "/-/npm/v1/attestations/${package/\//%2f}" \
+              '.attestations[] | {predicateType, keyids: [.bundle.dsseEnvelope.signatures[].keyid]}'
+          fi
+          # npm prefers the registry keys from the Sigstore TUF repository cached here over /-/npm/v1/keys.
+          echo "::group::TUF cache"
+          find "$cache/_tuf" -type f -printf '%TY-%Tm-%Td %TH:%TM %p\n'
+          for metadata in "$cache"/_tuf/*/*.json; do
+            echo "$metadata $(jq -c '{version: .signed.version, expires: .signed.expires}' "$metadata")"
+          done
+          for keys in "$cache"/_tuf/*/targets/*keys.json; do
+            jq -c '.keys[] | {keyId, keyUsage, validFor: .publicKey.validFor}' "$keys"
+          done
+          echo "::endgroup::"
+          echo "::group::npm audit signatures --loglevel silly"
+          npm audit signatures --loglevel silly
+          echo "::endgroup::"
+      - name: Upload npm logs
+        if: failure() && steps.signatures.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: npm-signature-check-logs
+          path: ~/.npm/_logs/*.log
+          retention-days: 7
+      - working-directory: vscode
+        run: npm rebuild
       - name: Install Rust toolchain
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt,clippy
@@ -28,11 +89,6 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
-      - uses: actions/setup-node@v7.1.0
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: vscode/package-lock.json
       - uses: taiki-e/install-action@v2.90.3
         with:
           tool: cargo-about@0.9.3
@@ -44,7 +100,6 @@ jobs:
       - name: Check the extension
         working-directory: vscode
         run: |
-          npm ci
           npm run typecheck
           npm run format:check
           npm test
