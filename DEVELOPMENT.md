@@ -78,6 +78,7 @@ Never edit the version by hand, because only a release run changes it.
 
 The history already holds a breaking commit (`feat(cli)!: relocate the cdb and overwrite by default`), so the first release is `v1.0.0`.
 To start from a 0.x release instead, push an annotated tag `v0.1.0` on a commit that holds version 0.1.0 before the first release run.
+That tag has no GitHub Release, so `deploy-to-marketplace.sh` fails on it until a release run has made the first real release.
 
 For a dry run, run `node vscode/scripts/next-release-version.mjs`.
 It prints the next version, or nothing, on stdout and the reason on stderr.
@@ -103,7 +104,9 @@ The release has no checksum file.
 After a release, run `git pull`, with `--rebase` if you have local commits, because CI committed to `main`.
 The release commit and tag start no run, because pushes made with `GITHUB_TOKEN` trigger no workflow.
 
-Runs on `main` queue and never overlap, and a release in progress is never cancelled.
+Runs on `main` of the same event queue and never overlap, and a run in progress is never cancelled.
+GitHub keeps only one waiting run per queue and cancels it when a newer one arrives.
+Push runs and runs started by hand therefore queue separately, so a push never cancels a waiting release run.
 If `main` moves during a release run, the atomic push fails without changing either remote ref and the run fails.
 Then start the workflow on `main` by hand again, and it releases the newer commits too.
 If only the `publish` job failed, **Re-run failed jobs** publishes the existing tag.
