@@ -76,6 +76,7 @@ jw-clangd-index relocate [--from DONOR_ROOT] [--to TARGET_ROOT] [--map OLD=NEW].
 - A database file that git tracks in the target is never replaced, so relocation leaves the worktree clean.
   The summary reports it as kept, with the reason.
   When git fails in a target inside a repository, the tool cannot tell whether git tracks the file, so it does not write the database and the summary reports the action as failed with git's error.
+  If git cannot run at all, the database step also reports failed and writes nothing, even when the target is outside every git repository.
 - With `--no-relocate-cdb`, it warns when the target has no compilation database, because clangd then ignores the index.
 - `--dry-run` does everything in memory and writes nothing.
 - The summary on stdout lists the donor, the target, the shard counts, the failures, the compilation database action and the TUs clangd is predicted to reindex.
