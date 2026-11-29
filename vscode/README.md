@@ -2,8 +2,9 @@
 
 Relocates a clangd background index into a git worktree that opens without one, so clangd reindexes only the files that differ instead of the whole project.
 It runs the `jw-clangd-index` CLI of the parent directory; see the README of the repository root for how relocation works.
-Like the CLI, which uses `std::os::unix`, it works on Linux and macOS only; each `.vsix` bundles the binary of one target: `linux-x64`, `linux-arm64`, `darwin-x64` or `darwin-arm64`.
+Like the CLI, which uses `std::os::unix`, it works on Linux and macOS only; each `.vsix` bundles the binary of one target: `linux-x64`, `linux-arm64`, `alpine-x64`, `alpine-arm64`, `darwin-x64` or `darwin-arm64`.
 The macOS packages are built but have not been tested on a real Mac.
+The Alpine packages bundle the static Linux binary, which runs in an `alpine:3` container, but the extension has not been tested on Alpine.
 
 ## Getting started
 
@@ -74,9 +75,9 @@ Remote use has not been tested yet; this section follows the VS Code documentati
   Installing from the Marketplace, once the extension is [published](#publishing-not-yet-done), picks the build that matches the remote host.
 - VS Code does not check the target of a `.vsix` installed by hand, so install the one built for the remote, for example with `Extensions: Install from VSIX...` in the remote window.
   With the wrong one, the bundled binary is missing and the extension falls back to `jw-clangd-index` on the remote's `PATH`.
-- Supported remotes are Linux (x64, arm64), including WSL, and macOS (x64, arm64).
+- Supported remotes are Linux (x64, arm64), including WSL and Alpine, and macOS (x64, arm64).
   Windows remotes are not supported, since there is no Windows build.
-  VS Code treats Alpine Linux as a platform of its own (`alpine-x64`, `alpine-arm64`), for which the Marketplace has no build.
+  VS Code treats Alpine Linux as a platform of its own, so an Alpine remote needs the `alpine-x64` or `alpine-arm64` package.
 - Install the clangd extension on the remote as well.
   The extension restarts clangd only when clangd runs in the same extension host, because `vscode.extensions.getExtension` does not see extensions of the other host.
 
@@ -125,22 +126,26 @@ npm run package                           # the host's target
 npm run package -- --target darwin-arm64  # any supported target
 ```
 
-`package` (`scripts/package.mjs`) maps the target to a Rust triple:
+`package` (`scripts/package.mjs`) maps the target to a Rust triple and a bin directory:
 
-| Target         | Rust triple                  |
-| -------------- | ---------------------------- |
-| `linux-x64`    | `x86_64-unknown-linux-musl`  |
-| `linux-arm64`  | `aarch64-unknown-linux-musl` |
-| `darwin-x64`   | `x86_64-apple-darwin`        |
-| `darwin-arm64` | `aarch64-apple-darwin`       |
+| Target         | Rust triple                  | Bin directory       |
+| -------------- | ---------------------------- | ------------------- |
+| `linux-x64`    | `x86_64-unknown-linux-musl`  | `bin/linux-x64/`    |
+| `linux-arm64`  | `aarch64-unknown-linux-musl` | `bin/linux-arm64/`  |
+| `alpine-x64`   | `x86_64-unknown-linux-musl`  | `bin/linux-x64/`    |
+| `alpine-arm64` | `aarch64-unknown-linux-musl` | `bin/linux-arm64/`  |
+| `darwin-x64`   | `x86_64-apple-darwin`        | `bin/darwin-x64/`   |
+| `darwin-arm64` | `aarch64-apple-darwin`       | `bin/darwin-arm64/` |
 
-Linux builds are static musl binaries, so one runs on every distribution.
+Linux builds are static musl binaries, so one runs on every distribution, and the Alpine targets bundle the same binary.
+The extension looks the binary up in `bin/<process.platform>-<process.arch>/`, and Node reports `linux` on Alpine, so the Alpine targets use the Linux directories.
 Add the triple first with `rustup target add <triple>`; macOS triples build only on a Mac, which has the SDK.
-It runs `cargo build --release --target <triple>` in the parent directory, deletes `bin/` so no other target's binary ships, copies `../target/<triple>/release/jw-clangd-index` into `bin/<target>/` and runs `vsce package --target <target> --no-dependencies` (esbuild bundles all code, so no `node_modules` are shipped), which type-checks and builds first and writes `jw-clangd-index-<target>-0.1.0.vsix`.
+It runs `cargo build --release --target <triple>` in the parent directory, deletes `bin/` so no other target's binary ships, copies `../target/<triple>/release/jw-clangd-index` into the target's bin directory and runs `vsce package --target <target> --no-dependencies` (esbuild bundles all code, so no `node_modules` are shipped), which type-checks and builds first and writes `jw-clangd-index-<target>-0.1.0.vsix`.
 `LICENSE` is a symlink to the repository root's `LICENSE`, so the `.vsix` carries it.
 `THIRD-PARTY-NOTICES.txt` holds the licenses of the Rust crates in the bundled binary; `npm run notices` regenerates it with `cargo-about`, and CI fails when it is out of date.
 Install it with `code --install-extension jw-clangd-index-<target>-0.1.0.vsix`.
-CI (`.github/workflows/ci.yml`) packages all four targets, testing the three it can run natively, and uploads each `.vsix` as artifact `jw-clangd-index-<target>-vsix`.
+CI (`.github/workflows/ci.yml`) packages all six targets, testing the three it can run natively (`linux-x64`, `linux-arm64`, `darwin-arm64`), and uploads each `.vsix` as artifact `jw-clangd-index-<target>-vsix`.
+Each Linux job packages its binary for the matching Alpine target too, so nothing is built twice.
 
 ## Publishing (not yet done)
 
@@ -149,7 +154,7 @@ CI (`.github/workflows/ci.yml`) packages all four targets, testing the three it 
 - Publishing would follow jw-differ: pushing a `vscode-vX.Y.Z` tag runs a workflow that publishes the tested `.vsix` with `vsce publish --oidc --packagePath <vsix>`.
 - That uses Marketplace Trusted Publishing, so no token is stored: publisher `jwilenius` needs a policy for repository `jw-clangd-index`, the workflow file and an environment `marketplace` limited to `vscode-v*` tags, and the job needs `id-token: write`.
 - Without Trusted Publishing, a repository secret `VSCE_PAT` (an Azure DevOps token with scope Marketplace: Manage) passed to `vsce publish` works instead.
-- Publishing would upload all four target `.vsix` files of one version, so the Marketplace offers each platform its own; Windows gets none.
+- Publishing would upload all six target `.vsix` files of one version, so the Marketplace offers each platform its own; Windows gets none.
 
 ## License
 

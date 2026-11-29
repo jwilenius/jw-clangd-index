@@ -31,6 +31,7 @@ Supported platforms: Linux (x64, arm64) and macOS (x64, arm64).
 Windows is not supported, because the tool uses `std::os::unix`.
 Linux is tested end to end against real clangd.
 CI builds both macOS targets but runs the tests only for darwin-arm64, and neither target has been tested on a real Mac.
+The VS Code extension also has `alpine-x64` and `alpine-arm64` packages, which bundle the static musl Linux binaries; they have not been tested on Alpine beyond running `--help` in an `alpine:3` container.
 
 ## Quick start
 
