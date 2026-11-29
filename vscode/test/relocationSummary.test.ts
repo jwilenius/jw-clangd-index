@@ -254,7 +254,7 @@ describe("describeRelocation", () => {
   it("says that the CLI reported an unknown compilation database action", () => {
     const summary: RelocationSummary = { ...SUMMARY, cdb: { action: "unknown", path: undefined, reason: undefined, targetHasCdb: true } };
 
-    assert.match(describeRelocation(summary), /; compile_commands.json: unknown result, see the log$/);
+    assert.match(describeRelocation(summary), /; compile_commands.json: unknown result$/);
   });
 
   it("warns when git tracks the compilation database", () => {
@@ -272,6 +272,12 @@ describe("describeRelocation", () => {
 describe("hasRelocationProblems", () => {
   it("is false for a complete run", () => {
     assert.equal(hasRelocationProblems(SUMMARY), false);
+  });
+
+  it("is false for an unknown compilation database action", () => {
+    const cdb = { action: "unknown", path: undefined, reason: undefined, targetHasCdb: true } as const;
+
+    assert.equal(hasRelocationProblems({ ...SUMMARY, cdb }), false);
   });
 
   it("is true when the compilation database or the prediction failed", () => {

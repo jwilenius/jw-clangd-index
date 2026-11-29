@@ -226,7 +226,7 @@ function describeCdbAction(cdb: CdbSummary): string | undefined {
       return `compile_commands.json links ${linkTarget}, so nothing was written`;
     }
     case "unknown":
-      return "compile_commands.json: unknown result, see the log";
+      return "compile_commands.json: unknown result";
     case "target_has_one":
     case "target_has_none":
     case "donor_has_none":
