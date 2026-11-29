@@ -4,7 +4,7 @@ Relocates a clangd background index into a git worktree that opens without one, 
 It runs the `jw-clangd-index` CLI of the parent directory; see the README of the repository root for how relocation works.
 Like the CLI, which uses `std::os::unix`, it works on Linux and macOS only; each `.vsix` bundles the binary of one target: `linux-x64`, `linux-arm64`, `alpine-x64`, `alpine-arm64`, `darwin-x64` or `darwin-arm64`.
 The macOS packages are built but have not been tested on a real Mac.
-The Alpine packages bundle the static Linux binary, which runs in an `alpine:3` container, but the extension has not been tested on Alpine.
+The Alpine packages bundle the static Linux binary, which has been tested only by running `--help` in an `alpine:3` container, and the extension has not been tested on Alpine.
 
 ## Getting started
 
@@ -73,11 +73,13 @@ Remote use has not been tested yet; this section follows the VS Code documentati
   The local OS does not matter.
 - Each `.vsix` bundles the binary of one target, so it must match the remote host's platform and architecture.
   Installing from the Marketplace, once the extension is [published](#publishing-not-yet-done), picks the build that matches the remote host.
-- VS Code does not check the target of a `.vsix` installed by hand, so install the one built for the remote, for example with `Extensions: Install from VSIX...` in the remote window.
-  With the wrong one, the bundled binary is missing and the extension falls back to `jw-clangd-index` on the remote's `PATH`.
+- To install by hand, install the `.vsix` built for the remote, for example with `Extensions: Install from VSIX...` in the remote window.
+  The extension runs `jwClangdIndex.path` if it is set, else the bundled `bin/<platform>-<arch>/jw-clangd-index`, else `jw-clangd-index` on the remote's `PATH`.
+  With a `.vsix` of another platform or architecture, the bundled binary is missing, so the extension works only if `jwClangdIndex.path` or the remote's `PATH` provides the binary.
 - Supported remotes are Linux (x64, arm64), including WSL and Alpine, and macOS (x64, arm64).
   Windows remotes are not supported, since there is no Windows build.
-  VS Code treats Alpine Linux as a platform of its own, so an Alpine remote needs the `alpine-x64` or `alpine-arm64` package.
+  VS Code treats Alpine Linux as a platform of its own, so the Marketplace installs the `alpine-x64` or `alpine-arm64` package on an Alpine remote.
+  Installed by hand, the `linux-x64` or `linux-arm64` `.vsix` of the same architecture also works on Alpine, because both packages bundle the same static musl binary in `bin/linux-<arch>/`, the directory the extension looks up on Alpine.
 - Install the clangd extension on the remote as well.
   The extension restarts clangd only when clangd runs in the same extension host, because `vscode.extensions.getExtension` does not see extensions of the other host.
 
