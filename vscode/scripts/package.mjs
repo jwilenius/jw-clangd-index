@@ -1,5 +1,6 @@
 // Builds the release CLI for one VS Code target, bundles it, and writes that target's .vsix.
-// Usage: npm run package -- [--target <target>]; the target defaults to the host's.
+// Usage: npm run package -- [--target <target>] [--out <file>]; the target defaults to the host's, and vsce names the
+// file jw-clangd-index-<target>-<version>.vsix unless --out names it.
 import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -22,8 +23,10 @@ const BINARY_NAME = "jw-clangd-index";
 const CRATE_DIR = "..";
 const BIN_DIR = "bin";
 
-const { values } = parseArgs({ options: { target: { type: "string", default: `${process.platform}-${process.arch}` } } });
-const target = values.target;
+const { values } = parseArgs({
+  options: { target: { type: "string", default: `${process.platform}-${process.arch}` }, out: { type: "string" } },
+});
+const { target, out } = values;
 const targetSpec = TARGETS[target];
 if (targetSpec === undefined) {
   console.error(`package: unsupported target ${target}; supported: ${Object.keys(TARGETS).join(", ")}`);
@@ -37,7 +40,8 @@ fs.rmSync(BIN_DIR, { recursive: true, force: true });
 const targetBinDir = path.join(BIN_DIR, binDir);
 fs.mkdirSync(targetBinDir, { recursive: true });
 fs.copyFileSync(path.join(CRATE_DIR, "target", triple, "release", BINARY_NAME), path.join(targetBinDir, BINARY_NAME));
-execFileSync("vsce", ["package", "--target", target, "--no-dependencies"], { stdio: "inherit" });
+const outArgs = out === undefined ? [] : ["--out", out];
+execFileSync("vsce", ["package", "--target", target, "--no-dependencies", ...outArgs], { stdio: "inherit" });
 
 /** Fails with the fix up front, since cargo's error for a missing target does not suggest it. */
 function assertRustTargetInstalled(rustTriple) {

@@ -126,6 +126,7 @@ The modules under `src/` other than `extension.ts` and `relocationController.ts`
 ```sh
 npm run package                           # the host's target
 npm run package -- --target darwin-arm64  # any supported target
+npm run package -- --out custom-name.vsix # another file name
 ```
 
 `package` (`scripts/package.mjs`) maps the target to a Rust triple and a bin directory:
@@ -142,7 +143,7 @@ npm run package -- --target darwin-arm64  # any supported target
 Linux builds are static musl binaries, so one runs on every distribution, and the Alpine targets bundle the same binary.
 The extension looks the binary up in `bin/<process.platform>-<process.arch>/`, and Node reports `linux` on Alpine, so the Alpine targets use the Linux directories.
 Add the triple first with `rustup target add <triple>`; macOS triples build only on a Mac, which has the SDK.
-It runs `cargo build --release --target <triple>` in the parent directory, deletes `bin/` so no other target's binary ships, copies `../target/<triple>/release/jw-clangd-index` into the target's bin directory and runs `vsce package --target <target> --no-dependencies` (esbuild bundles all code, so no `node_modules` are shipped), which type-checks and builds first and writes `jw-clangd-index-<target>-0.1.0.vsix`.
+It runs `cargo build --release --target <triple>` in the parent directory, deletes `bin/` so no other target's binary ships, copies `../target/<triple>/release/jw-clangd-index` into the target's bin directory and runs `vsce package --target <target> --no-dependencies` (esbuild bundles all code, so no `node_modules` are shipped), which type-checks and builds first and writes `jw-clangd-index-<target>-0.1.0.vsix`, or the file `--out` names.
 `LICENSE` is a symlink to the repository root's `LICENSE`, so the `.vsix` carries it.
 `THIRD-PARTY-NOTICES.txt` holds the licenses of the Rust crates in the bundled binary; `npm run notices` regenerates it with `cargo-about`, and CI fails when it is out of date.
 Install it with `code --install-extension jw-clangd-index-<target>-0.1.0.vsix`.
