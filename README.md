@@ -160,6 +160,7 @@ Each shard is written back in the format version it was read in; the tool never 
 
 Formats 19 and 20 share one layout; 20 only adds a `RefKind` bit (`Call`) and a symbol flag (`HasDocComment`).
 Format 21 adds `Symbol::Tags`.
+Which TU clangd reindexes for a changed header depends on the iteration order of the LLVM `StringMap` hash table that holds the compilation database's entries, so the reindex prediction must know its probing.
 LLVM 23 switched `StringMap` from quadratic to linear probing (llvm-project `a296bdef76`).
 Format 20 alone does not tell clangd 20 to 22 from 23.
 For format 20 the prediction therefore takes the clangd major version from the `-resource-dir=<install>/lib/clang/<major>` flag that clangd adds to each compile command it stores in a TU's shard:
@@ -197,7 +198,7 @@ On Linux the user index is `$XDG_CACHE_HOME/clangd/index`, or else `~/.cache/cla
 On macOS it is `clangd/index` in the per-user cache directory under `/var/folders` that `getconf DARWIN_USER_CACHE_DIR` prints, because LLVM ignores `XDG_CACHE_HOME` there.
 clangd assigns each file to the nearest directory with a compilation database, so an in-tree `build/compile_commands.json` makes `build/` a project of its own.
 The prediction then reads the shards of files under `build/` from `build/.cache/clangd/index`.
-It also leaves the main files of `build/` out of the root database's main files, as clangd's broadcast filter does.
+It also leaves the main files of `build/` out of the root database's main files, because clangd loads only the main files that a database's own directory governs.
 A readable database entry without a shard is reported separately, as clangd indexes it from scratch.
 
 ## Limitations
