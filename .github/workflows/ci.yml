@@ -128,6 +128,8 @@ jobs:
   # Builds each binary once, for both its installers and its CLI archive. Linux binaries are static musl builds, so one
   # runs on every distribution; each Linux job also packages that binary for its Alpine target. darwin-x64 is
   # cross-built on an arm64 runner, where its tests cannot run.
+  # TARGETS in .github/workflows/publish-marketplace.yml and vscode/scripts/publish-marketplace.sh repeat the six
+  # targets (target and alpine-target) of this matrix; change all three together.
   build:
     needs: check
     strategy:

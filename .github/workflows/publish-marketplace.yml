@@ -23,6 +23,8 @@ jobs:
       id-token: write
     env:
       # Every target the release workflow packages; the Marketplace offers each platform its own installer.
+      # The build matrix in .github/workflows/ci.yml and TARGETS in vscode/scripts/publish-marketplace.sh list the same
+      # targets; change all three together.
       TARGETS: linux-x64 linux-arm64 alpine-x64 alpine-arm64 darwin-x64 darwin-arm64
     steps:
       # The release's own commit, so the lockfile below is the one the installers were built and tested with.

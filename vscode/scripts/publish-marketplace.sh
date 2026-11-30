@@ -8,6 +8,8 @@ set -euo pipefail
 
 readonly REPO="jwilenius/jw-clangd-index"
 # Every target the release workflow packages, as .github/workflows/publish-marketplace.yml publishes them.
+# The build matrix in .github/workflows/ci.yml and TARGETS in .github/workflows/publish-marketplace.yml list the same
+# targets; change all three together.
 readonly TARGETS=(linux-x64 linux-arm64 alpine-x64 alpine-arm64 darwin-x64 darwin-arm64)
 readonly ACTIONS_URL="https://github.com/$REPO/actions/workflows/publish-marketplace.yml"
 readonly VERSION_PATTERN='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
