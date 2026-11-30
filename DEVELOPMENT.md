@@ -76,9 +76,10 @@ Without a release tag, their version counts as the last release and the whole hi
 With a tag, the version files must hold the tag's version, or the script fails.
 Never edit the version by hand, because only a release run changes it.
 
-The history already holds a breaking commit (`feat(cli)!: relocate the cdb and overwrite by default`), so the first release is `v1.0.0`.
-To start from a 0.x release instead, push an annotated tag `v0.1.0` on a commit that holds version 0.1.0 before the first release run.
-That tag has no GitHub Release, so `deploy-to-marketplace.sh` fails on it until a release run has made the first real release.
+The history holds a breaking commit (`feat(cli)!: relocate the cdb and overwrite by default`), so without a release tag the first release would be `v1.0.0`.
+An annotated seed tag `v0.1.0` on a commit that holds version 0.1.0, pushed before the first release run, starts releases at 0.x instead.
+For jw-clangd-index, `origin` has seed tag `v0.1.0` on commit `65270a1`, so the next release is `v0.2.0`.
+The seed tag has no GitHub Release, so `deploy-to-marketplace.sh` fails on it until a release run has made the first real release.
 
 For a dry run, run `node vscode/scripts/next-release-version.mjs`.
 It prints the next version, or nothing, on stdout and the reason on stderr.
@@ -133,6 +134,9 @@ It needs `node` and an authenticated `gh`.
 7. It runs `publish-marketplace.sh X.Y.Z`, watches the `publish-marketplace.yml` run of `vscode-vX.Y.Z`, and prints the Marketplace URL.
    GitHub may report "Bypassed rule violations" for the tag push, which is harmless.
 
+With the default release gate, the push run never releases, but the script waits for it to finish before it starts the release run.
+A deploy therefore takes about two full CI runs.
+
 The script resumes after an interruption:
 
 - If `main` is already pushed and a release is pending, it waits for the newest `ci.yml` run of `HEAD`, and starts a release run by hand when that run did not release.
@@ -141,7 +145,11 @@ The script resumes after an interruption:
 - Without a release tag, it has nothing to do and exits with 0.
 - A failed run, or one `gh` cannot watch, prints its URL and exits with 1.
   Rerun the failed run, then run the script again.
-- A run that does not appear within 2 minutes exits with 1, such as for a head commit with `[skip ci]`.
+- A failed push run stops the script before it starts the release run.
+  Instead of rerunning the push run, you can start the release run with `gh workflow run ci.yml --ref main`.
+  Wait until `gh run list --workflow ci.yml` lists that run, and run the script again, which then follows it as the newest run of `HEAD`.
+- A run that does not appear within 2 minutes exits with 1, such as the push run of a head commit with `[skip ci]`, which never starts.
+  Start the release run with `gh workflow run ci.yml --ref main`, and run the script again.
 
 ### Promote a release
 
@@ -188,7 +196,8 @@ Releases and publishing need these settings outside the repository files:
 3. Let `github-actions[bot]` push to `main` and create `v*` tags.
    Branch protection or rulesets that require pull requests, status checks or signed commits on `main`, or that restrict `v*` tags, reject the release push unless GitHub Actions may bypass them.
 4. Optionally, add a tag ruleset on `vscode-v*` that lets only maintainers create such tags, because creating one publishes.
-5. Optionally, push tag `v0.1.0` first, as [Version bump](#version-bump) describes, so the first release is 0.x.
+5. Push seed tag `v0.1.0` before the first release run if releases should start at 0.x, as [Version bump](#version-bump) describes.
+   For jw-clangd-index this is done, because `origin` has `v0.1.0` on commit `65270a1`.
 
 ## Install a development build
 
