@@ -93,7 +93,7 @@ find_run() {
   shift 2
   while true; do
     run_id="$(gh run list --repo "$REPO" --workflow "$workflow" "$@" --limit "$RUN_LIST_LIMIT" \
-      --json databaseId --jq "[.[] | select(.databaseId > $after_run_id)][0].databaseId // empty")" ||
+      --json databaseId --jq "[.[] | select(.databaseId > $after_run_id)] | max_by(.databaseId).databaseId // empty")" ||
       fail "cannot list $workflow runs"
     [[ -n "$run_id" ]] && break
     ((waited < RUN_APPEAR_TIMEOUT_SECONDS)) ||
