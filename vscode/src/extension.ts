@@ -14,6 +14,7 @@ export function activate(context: vscode.ExtensionContext): void {
     (folder, error) => log.error(`automatic relocation into ${folder.uri.fsPath} failed: ${String(error)}`),
   );
   context.subscriptions.push(
+    controller,
     log,
     vscode.commands.registerCommand("jwClangdIndex.relocate", () => controller.relocateCommand()),
     vscode.commands.registerCommand("jwClangdIndex.relocateFrom", () => controller.relocateFromCommand()),

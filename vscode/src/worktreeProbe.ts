@@ -66,3 +66,16 @@ export async function resolveRealPath(folder: string): Promise<string> {
     return folder;
   }
 }
+
+/** The text of each of `names` that is a readable file in `root`, by file name; a missing file or a directory is left out. */
+export async function readRootFiles(root: string, names: readonly string[]): Promise<ReadonlyMap<string, string>> {
+  const texts = new Map<string, string>();
+  for (const name of names) {
+    try {
+      texts.set(name, await fs.readFile(path.join(root, name), "utf8"));
+    } catch {
+      // Absent or unreadable, which detection treats alike.
+    }
+  }
+  return texts;
+}

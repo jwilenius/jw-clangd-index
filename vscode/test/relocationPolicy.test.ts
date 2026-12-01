@@ -2,6 +2,7 @@ import * as assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { classifyFolder, decideAutoRelocation, decideCommandTarget, isClangdRestartNeeded } from "../src/relocationPolicy";
+import type { CompileCommandsRefreshResult } from "../src/compileCommandsRefresh";
 import type { GitLocationResult } from "../src/gitWorktree";
 import type { RelocationSummary } from "../src/relocationSummary";
 
@@ -91,13 +92,25 @@ describe("decideAutoRelocation", () => {
 });
 
 describe("isClangdRestartNeeded", () => {
+  const SKIPPED: CompileCommandsRefreshResult = { kind: "skipped" };
+  const COMMAND_LINE = "bazel run //:refresh_compile_commands";
+
   it("restarts an active clangd after shards were relocated", () => {
-    assert.equal(isClangdRestartNeeded(summary(5, false), true), true);
+    assert.equal(isClangdRestartNeeded(summary(5, false), SKIPPED, true), true);
   });
 
-  it("does not restart an inactive clangd, after a dry run, or when nothing was relocated", () => {
-    assert.equal(isClangdRestartNeeded(summary(5, false), false), false);
-    assert.equal(isClangdRestartNeeded(summary(5, true), true), false);
-    assert.equal(isClangdRestartNeeded(summary(0, false), true), false);
+  it("restarts an active clangd after a refresh ran, whatever its outcome", () => {
+    assert.equal(isClangdRestartNeeded(summary(0, false), { kind: "succeeded", commandLine: COMMAND_LINE }, true), true);
+    assert.equal(
+      isClangdRestartNeeded(summary(0, false), { kind: "failed", commandLine: COMMAND_LINE, reason: "exit code 1" }, true),
+      true,
+    );
+    assert.equal(isClangdRestartNeeded(summary(0, false), { kind: "cancelled", commandLine: COMMAND_LINE }, true), true);
+  });
+
+  it("does not restart an inactive clangd, after a dry run, or when nothing was relocated or refreshed", () => {
+    assert.equal(isClangdRestartNeeded(summary(5, false), { kind: "succeeded", commandLine: COMMAND_LINE }, false), false);
+    assert.equal(isClangdRestartNeeded(summary(5, true), SKIPPED, true), false);
+    assert.equal(isClangdRestartNeeded(summary(0, false), SKIPPED, true), false);
   });
 });

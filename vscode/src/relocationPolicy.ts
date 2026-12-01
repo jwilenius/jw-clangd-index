@@ -1,3 +1,4 @@
+import type { CompileCommandsRefreshResult } from "./compileCommandsRefresh";
 import { type GitLocationResult, isLinkedWorktree } from "./gitWorktree";
 import type { RelocationSummary } from "./relocationSummary";
 
@@ -56,7 +57,12 @@ export function decideAutoRelocation(targetShardCount: number, donorShardCount: 
   return targetShardCount >= donorShardCount * INDEXED_SHARE_OF_DONOR ? "alreadyIndexed" : "relocate";
 }
 
-/** A clangd that is already running loads relocated shards only after a restart. */
-export function isClangdRestartNeeded(summary: RelocationSummary, isClangdActive: boolean): boolean {
-  return isClangdActive && !summary.isDryRun && summary.shards.relocated > 0;
+/**
+ * A clangd that is already running loads relocated shards only after a restart.
+ * A refresh that ran, even one that failed or was cancelled, may have changed the compile commands and the files they refer to.
+ */
+export function isClangdRestartNeeded(summary: RelocationSummary, refresh: CompileCommandsRefreshResult, isClangdActive: boolean): boolean {
+  const hasRelocatedShards = !summary.isDryRun && summary.shards.relocated > 0;
+  const hasRefreshRun = refresh.kind !== "skipped";
+  return isClangdActive && (hasRelocatedShards || hasRefreshRun);
 }

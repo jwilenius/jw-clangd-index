@@ -27,7 +27,7 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false,
-      "description": "Runs git and the jw-clangd-index binary in the workspace folders."
+      "description": "Runs git, the jw-clangd-index binary and the compile-commands refresh command in the workspace folders."
     },
     "virtualWorkspaces": false
   },
@@ -69,6 +69,15 @@
           "default": true,
           "scope": "resource",
           "markdownDescription": "Also copy the donor's `compile_commands.json` with paths rewritten; off passes `--no-relocate-cdb`. clangd ignores the index unless the worktree has a compilation database."
+        },
+        "jwClangdIndex.refreshCompileCommands": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "scope": "machine",
+          "markdownDescription": "Shell command line that regenerates `compile_commands.json` in the worktree root after a relocation, before clangd restarts. Unset (`null`) runs `bazel run //:refresh_compile_commands` when the root has `MODULE.bazel`, `WORKSPACE` or `WORKSPACE.bazel` and its `BUILD` or `BUILD.bazel` contains `name = \"refresh_compile_commands\"`, and nothing otherwise. An empty string runs nothing. Only user or remote settings can set it, so a repository's workspace settings cannot inject a command."
         }
       }
     }

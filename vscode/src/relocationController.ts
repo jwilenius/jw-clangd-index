@@ -5,17 +5,20 @@ import * as vscode from "vscode";
 import { isInsideExtension, resolveBinaryPath } from "./binaryPath";
 import { buildInstallHookArguments, buildRelocateArguments } from "./cliArguments";
 import { findCliFailure, interpretRelocationRun, type RelocationResult } from "./cliResult";
+import {
+  BAZEL_ROOT_FILE_NAMES,
+  type CompileCommandsRefreshResult,
+  decideCompileCommandsRefresh,
+  interpretRefreshRun,
+  type RefreshSkipReason,
+} from "./compileCommandsRefresh";
 import { describeCheckout, selectDonorWorktrees, type WorktreeEntry } from "./gitWorktree";
 import { type ProcessResult, runProcess } from "./processRunner";
-import {
-  type AutoRelocationDecision,
-  classifyFolder,
-  decideAutoRelocation,
-  decideCommandTarget,
-  isClangdRestartNeeded,
-} from "./relocationPolicy";
-import { describeRelocation, hasRelocationProblems } from "./relocationSummary";
-import { countIndexShards, countLargestDonorIndex, listWorktrees, readGitLocation, resolveRealPath } from "./worktreeProbe";
+import { type AutoRelocationDecision, classifyFolder, decideAutoRelocation, decideCommandTarget } from "./relocationPolicy";
+import { type RelocationSequenceResult, runRelocationSequence } from "./relocationSequence";
+import { describeRelocation, hasRelocationProblems, type RelocationSummary } from "./relocationSummary";
+import { runShellCommand, type ShellCommandResult } from "./shellCommandRunner";
+import { countIndexShards, countLargestDonorIndex, listWorktrees, readGitLocation, readRootFiles, resolveRealPath } from "./worktreeProbe";
 
 const CONFIGURATION_SECTION = "jwClangdIndex";
 const CLANGD_EXTENSION_ID = "llvm-vs-code-extensions.vscode-clangd";
@@ -35,6 +38,13 @@ const SKIP_DESCRIPTIONS: Readonly<Record<Exclude<AutoRelocationDecision, "reloca
   alreadyIndexed: "already indexed",
 };
 
+const REFRESH_SKIP_DESCRIPTIONS: Readonly<Record<RefreshSkipReason, string>> = {
+  disabled: `${CONFIGURATION_SECTION}.refreshCompileCommands is empty`,
+  untrusted: "the workspace is not trusted",
+  notBazelWorkspace: "no MODULE.bazel, WORKSPACE or WORKSPACE.bazel in the root",
+  noRefreshTarget: 'neither BUILD nor BUILD.bazel in the root defines a target with name = "refresh_compile_commands"',
+};
+
 /** Automatic runs report success in the status bar; commands the user started report in a notification. */
 type RunOrigin = "automatic" | "command";
 
@@ -42,6 +52,8 @@ interface Settings {
   readonly binaryPath: string;
   readonly isAutoRelocate: boolean;
   readonly isRelocateCdb: boolean;
+  /** `undefined` detects a Bazel refresh target. */
+  readonly refreshCommand: string | undefined;
 }
 
 interface CliRun {
@@ -55,6 +67,8 @@ interface CliRun {
 export class RelocationController {
   /** Worktree roots with a relocation in progress. */
   private readonly runningRoots = new Set<string>();
+  /** One per refresh command in progress, so that {@link dispose} can stop them. */
+  private readonly refreshAborts = new Set<AbortController>();
 
   constructor(
     private readonly log: vscode.LogOutputChannel,
@@ -177,8 +191,14 @@ export class RelocationController {
     }
     this.runningRoots.add(root);
     try {
-      const result = await this.runRelocation(folder, root, donorRoot, origin === "automatic");
-      await this.finishRelocation(result, origin);
+      const result = await runRelocationSequence({
+        relocate: () => this.runRelocation(folder, root, donorRoot, origin === "automatic"),
+        reportRelocation: (summary) => this.reportRelocationSummary(summary, origin),
+        refreshCompileCommands: () => this.refreshCompileCommands(folder, root),
+        isClangdActive: () => vscode.extensions.getExtension(CLANGD_EXTENSION_ID)?.isActive ?? false,
+        restartClangd: () => this.restartClangd(),
+      });
+      this.reportRelocation(result, origin);
     } finally {
       this.runningRoots.delete(root);
     }
@@ -200,17 +220,64 @@ export class RelocationController {
     return interpretRelocationRun(processResult);
   }
 
-  private async finishRelocation(result: RelocationResult, origin: RunOrigin): Promise<void> {
+  /** Regenerates the compilation database of a relocated worktree, while a notification offers to cancel it. */
+  private async refreshCompileCommands(folder: vscode.WorkspaceFolder, root: string): Promise<CompileCommandsRefreshResult> {
+    const decision = decideCompileCommandsRefresh({
+      commandSetting: this.readSettings(folder).refreshCommand,
+      isWorkspaceTrusted: vscode.workspace.isTrusted,
+      rootFileTexts: await readRootFiles(root, BAZEL_ROOT_FILE_NAMES),
+    });
+    if (decision.kind === "skip") {
+      this.log.info(`${root}: not refreshing compile commands: ${REFRESH_SKIP_DESCRIPTIONS[decision.reason]}`);
+      return { kind: "skipped" };
+    }
+    const { commandLine } = decision;
+    this.log.info(`running \`${commandLine}\` in ${root}`);
+    const progressOptions = {
+      location: vscode.ProgressLocation.Notification,
+      title: `${MESSAGE_PREFIX}: refreshing compile commands`,
+      cancellable: true,
+    };
+    const shellResult = await vscode.window.withProgress(progressOptions, (progress, token) => {
+      progress.report({ message: commandLine });
+      return this.runRefreshCommand(commandLine, root, token);
+    });
+    const refresh = interpretRefreshRun(commandLine, shellResult);
+    this.log.info(`\`${commandLine}\` finished: ${refresh.kind}`);
+    return refresh;
+  }
+
+  private async runRefreshCommand(commandLine: string, root: string, token: vscode.CancellationToken): Promise<ShellCommandResult> {
+    const abortController = new AbortController();
+    this.refreshAborts.add(abortController);
+    const cancellation = token.onCancellationRequested(() => abortController.abort());
+    try {
+      return await runShellCommand({ commandLine, cwd: root, onOutputLine: (line) => this.log.info(line), signal: abortController.signal });
+    } finally {
+      cancellation.dispose();
+      this.refreshAborts.delete(abortController);
+    }
+  }
+
+  /** Stops refresh commands still running, which would otherwise outlive the extension host in their own process group. */
+  dispose(): void {
+    for (const abortController of this.refreshAborts) {
+      abortController.abort();
+    }
+  }
+
+  /** A successful relocation was reported before its refresh started. */
+  private reportRelocation(result: RelocationSequenceResult, origin: RunOrigin): void {
     if (result.kind === "failed") {
       this.showFailure(`relocation failed: ${result.reason}`, origin);
       return;
     }
-    const isClangdActive = vscode.extensions.getExtension(CLANGD_EXTENSION_ID)?.isActive ?? false;
-    if (isClangdRestartNeeded(result.summary, isClangdActive)) {
-      await this.restartClangd();
-    }
-    const message = `${MESSAGE_PREFIX}: ${describeRelocation(result.summary)}`;
-    if (hasRelocationProblems(result.summary)) {
+    this.reportRefresh(result.refresh, origin);
+  }
+
+  private reportRelocationSummary(summary: RelocationSummary, origin: RunOrigin): void {
+    const message = `${MESSAGE_PREFIX}: ${describeRelocation(summary)}`;
+    if (hasRelocationProblems(summary)) {
       this.log.warn(message);
       this.showWithLogAction(vscode.window.showWarningMessage, message);
       return;
@@ -223,9 +290,24 @@ export class RelocationController {
     void vscode.window.showInformationMessage(message);
   }
 
+  private reportRefresh(refresh: CompileCommandsRefreshResult, origin: RunOrigin): void {
+    if (refresh.kind === "failed") {
+      this.showFailure(
+        `\`${refresh.commandLine}\` failed: ${refresh.reason}; its output is in the ${MESSAGE_PREFIX} output channel`,
+        origin,
+      );
+      return;
+    }
+    if (refresh.kind === "cancelled") {
+      const message = `${MESSAGE_PREFIX}: \`${refresh.commandLine}\` was cancelled, so the compile commands may be incomplete; its output is in the ${MESSAGE_PREFIX} output channel`;
+      this.log.warn(message);
+      this.showWithLogAction(vscode.window.showWarningMessage, message);
+    }
+  }
+
   /** A failed restart is only logged: the shards are in place and clangd loads them when it next starts. */
   private async restartClangd(): Promise<void> {
-    this.log.info("restarting clangd to load the relocated shards");
+    this.log.info("restarting clangd");
     try {
       await vscode.commands.executeCommand(CLANGD_RESTART_COMMAND);
     } catch (error) {
@@ -293,6 +375,7 @@ export class RelocationController {
       binaryPath: configuration.get<string>("path", ""),
       isAutoRelocate: configuration.get<boolean>("autoRelocate", true),
       isRelocateCdb: configuration.get<boolean>("relocateCdb", true),
+      refreshCommand: configuration.get<string | null>("refreshCompileCommands", null) ?? undefined,
     };
   }
 }
