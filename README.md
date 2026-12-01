@@ -152,6 +152,7 @@ It runs the absolute path of the installing binary in the foreground and never f
 ## VS Code extension
 
 `vscode/` holds a thin extension that runs `relocate` when a linked git worktree opens with less than half as many index shards as the largest donor index, then restarts clangd so it loads the shards.
+In a Bazel workspace whose root `BUILD` file defines Hedron's `refresh_compile_commands` target, it runs `bazel run //:refresh_compile_commands` in the worktree before that restart, because the compile commands refer to Bazel symlinks that a new worktree lacks.
 It also offers commands to relocate on demand, from a chosen worktree, and to install the git hook.
 See [vscode/README.md](vscode/README.md) for its settings and how to build the `.vsix` of each target, e.g. `npm run package -- --target darwin-arm64` in `vscode/`.
 
