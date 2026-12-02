@@ -86,9 +86,14 @@ impl GitRepo {
         Ok(parse_path_list(&self.run(&["diff", "--name-only", "-z", "--no-renames", from, to])?))
     }
 
-    /// Tracked files whose working-tree state (staged or not) differs from commit `base`.
-    pub fn working_tree_changes(&self, base: &str) -> Result<Vec<FileChange>> {
-        parse_name_status(&self.run(&["diff", "--name-status", "-z", "--no-renames", base])?)
+    /// Files whose state in the index differs from commit `base`.
+    pub fn index_changes(&self, base: &str) -> Result<Vec<FileChange>> {
+        parse_name_status(&self.run(&["diff", "--cached", "--name-status", "-z", "--no-renames", base])?)
+    }
+
+    /// Repository-relative paths of the files in the index that the working tree lacks.
+    pub fn missing_files(&self) -> Result<Vec<PathBuf>> {
+        Ok(parse_path_list(&self.run(&["ls-files", "--deleted", "--full-name", "-z"])?))
     }
 
     /// Whether the directory is inside a git repository; an error when git cannot tell, such as when it

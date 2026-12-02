@@ -194,6 +194,19 @@ fn relocate_keeps_shard_of_ignored_file_removed_only_from_index() {
 }
 
 #[test]
+fn relocate_skips_shard_of_file_deleted_only_from_working_tree() {
+    let repos = indexed_repo_with_worktree();
+    fs::remove_file(repos.worktree.join("include/lib/h0.h")).unwrap();
+
+    let run = run_tool(&repos.worktree, &["relocate", "--json"]);
+
+    assert_eq!(run.exit_code, SUCCESS_EXIT_CODE, "{}", run.stderr);
+    let summary: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
+    assert_eq!(summary["shards"]["relocated"], 2);
+    assert_eq!(summary["shards"]["skipped_deleted"], 1);
+}
+
+#[test]
 fn relocate_prints_json_summary() {
     let repos = indexed_repo_with_worktree();
     git(&repos.worktree, &["rm", "--quiet", "include/lib/h0.h"]);

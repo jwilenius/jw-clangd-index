@@ -290,12 +290,19 @@ fn load_deleted_files(donor_head: Option<&str>, target_root: &Path) -> HashSet<P
     }
 }
 
+/// The files the target lacks: those of the donor's `HEAD` that the target's git index dropped, and
+/// those of the git index that are gone from the working tree.
+///
+/// A diff of the working tree against the donor's `HEAD` finds the files of the donor's `HEAD` among
+/// them too, but reads every file that git cannot tell unchanged from its index entry alone, which is
+/// most of a new worktree.
 fn read_deleted_files(donor_head: &str, target_root: &Path) -> Result<HashSet<PathBuf>> {
     let git = GitRepo::new(target_root);
     let toplevel = git.toplevel()?;
     let toplevel = fs::canonicalize(&toplevel).with_context(|| format!("target worktree {}", toplevel.display()))?;
-    let file_changes = git.working_tree_changes(donor_head)?;
-    Ok(find_deleted_files(&toplevel, &file_changes))
+    let mut deleted_files = find_deleted_files(&toplevel, &git.index_changes(donor_head)?);
+    deleted_files.extend(git.missing_files()?.iter().map(|path| toplevel.join(path)));
+    Ok(deleted_files)
 }
 
 fn warn_about_index(index: &IndexRelocationReport, donor_root: &Path) {
