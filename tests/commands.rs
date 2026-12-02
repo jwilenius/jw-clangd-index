@@ -178,6 +178,20 @@ fn relocate_from_given_donor_bypasses_donor_choice() {
 }
 
 #[test]
+fn relocate_predicts_from_target_cdb_when_donor_has_none() {
+    let repos = repos_with_complete_and_partial_donor();
+    let partial = repos.base.join("partial");
+    fs::remove_file(partial.join(CDB_RELATIVE_PATH)).unwrap();
+    write_cdb_of(&repos.worktree, &DONOR_CHOICE_TUS);
+
+    let run = run_tool(&repos.worktree, &["relocate", "--from", partial.to_str().unwrap()]);
+
+    assert_eq!(run.exit_code, SUCCESS_EXIT_CODE, "{}", run.stderr);
+    assert_contains(&run.stdout, "cdb:      donor has none\n");
+    assert_contains(&run.stdout, "reindex:  0 TUs predicted (0 stale files), 2 CDB entries without a shard\n");
+}
+
+#[test]
 fn relocate_chooses_partial_donor_that_completes_shards_target_holds() {
     let repos = repos_with_complete_and_partial_donor();
     write_fresh_tu_shards(&repos.worktree, &DONOR_CHOICE_TUS[1..]);

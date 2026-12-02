@@ -160,9 +160,10 @@ fn target_cdb_path(cdb: &CdbOutcome, target_root: &Path) -> Option<PathBuf> {
     match cdb {
         CdbOutcome::Written(cdb_path) | CdbOutcome::KeptExisting(cdb_path) => Some(cdb_path.clone()),
         CdbOutcome::NotRequested { is_target_cdb_present: true }
+        | CdbOutcome::DonorCdbMissing
         | CdbOutcome::SkippedLink { .. }
         | CdbOutcome::KeptTracked(_)
         | CdbOutcome::Failed { .. } => find_cdb(target_root).map(|relative_path| target_root.join(relative_path)),
-        CdbOutcome::NotRequested { is_target_cdb_present: false } | CdbOutcome::DonorCdbMissing => None,
+        CdbOutcome::NotRequested { is_target_cdb_present: false } => None,
     }
 }
