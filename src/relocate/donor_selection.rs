@@ -14,7 +14,7 @@ use anyhow::{Result, bail};
 use rayon::prelude::*;
 
 use super::index_relocation::{INDEX_RELATIVE_DIR, list_shards};
-use super::reindex_prediction::{predict_reindex, without_nested_main_files};
+use super::reindex_prediction::{count_reindexed_tus, without_nested_main_files};
 use super::target_prediction::TargetIndex;
 use crate::git::GitRepo;
 use crate::git::porcelain::WorktreeEntry;
@@ -129,7 +129,10 @@ fn preview_candidate(
 }
 
 fn score_candidate(preview: &CandidatePreview, known_main_files: &BTreeSet<&Path>) -> ScoredDonor {
-    ScoredDonor { candidate: preview.candidate.clone(), reindexed_tus: count_reindexed_tus(&preview.target_index, known_main_files) }
+    ScoredDonor {
+        candidate: preview.candidate.clone(),
+        reindexed_tus: count_candidate_reindexed_tus(&preview.target_index, known_main_files),
+    }
 }
 
 /// The main files that own a stale file plus those without a shard, when clangd loads the main files
@@ -137,16 +140,13 @@ fn score_candidate(preview: &CandidatePreview, known_main_files: &BTreeSet<&Path
 ///
 /// The index's own main files come first and in their own order, so the count equals the relocation's
 /// prediction when no other candidate knows more main files.
-fn count_reindexed_tus(target_index: &TargetIndex, known_main_files: &BTreeSet<&Path>) -> usize {
+fn count_candidate_reindexed_tus(target_index: &TargetIndex, known_main_files: &BTreeSet<&Path>) -> usize {
     let own_main_files: HashSet<&Path> = target_index.main_files.iter().map(PathBuf::as_path).collect();
     let other_main_files: Vec<PathBuf> =
         known_main_files.iter().filter(|file| !own_main_files.contains(*file)).map(|file| file.to_path_buf()).collect();
     let mut loaded_main_files = target_index.main_files.clone();
     loaded_main_files.extend(without_nested_main_files(other_main_files, &target_index.nested_dirs));
-
-    let prediction = predict_reindex(&target_index.graph, &loaded_main_files);
-    // A main file without a shard includes nothing the index knows of, so it never owns another stale file.
-    prediction.reindexed_tus.len() + prediction.main_files_without_shard.len()
+    count_reindexed_tus(&target_index.graph, &loaded_main_files)
 }
 
 /// The other live, indexed checkouts of `target_root`'s repository, in `git worktree list` order.

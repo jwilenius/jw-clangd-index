@@ -217,16 +217,37 @@ pub fn graph_tus(graph: &IncludeGraph) -> Vec<PathBuf> {
 }
 
 /// Reads every file the walks from `main_files`, in their order, reach to compare its digest; see the
-/// module docs.
+/// module docs. Logs each stale file at debug level.
 pub fn predict_reindex(graph: &IncludeGraph, main_files: &[PathBuf]) -> ReindexPrediction {
-    let roots: HashSet<&Path> = main_files.iter().map(PathBuf::as_path).collect();
     let dependent_tus = assign_dependent_tus(graph, main_files);
-    let stale_files: Vec<&Path> =
-        dependent_tus.par_iter().map(|(file, _)| *file).filter(|file| is_stale(file, graph.nodes.get(*file))).collect();
+    let stale_files = find_stale_files(graph, &dependent_tus);
     for file in &stale_files {
         log::debug!("stale: {} (loaded by {})", file.display(), dependent_tus[file].display());
     }
+    attribute_stale_files(graph, main_files, &dependent_tus, stale_files)
+}
 
+/// How many TUs [`predict_reindex`] has clangd index: those that own a stale file plus the main files
+/// without a shard. Logs nothing, for comparing indexes the target does not hold.
+pub fn count_reindexed_tus(graph: &IncludeGraph, main_files: &[PathBuf]) -> usize {
+    let dependent_tus = assign_dependent_tus(graph, main_files);
+    let prediction = attribute_stale_files(graph, main_files, &dependent_tus, find_stale_files(graph, &dependent_tus));
+    // A main file without a shard includes nothing the index knows of, so it never owns another stale file.
+    prediction.reindexed_tus.len() + prediction.main_files_without_shard.len()
+}
+
+fn find_stale_files<'a>(graph: &IncludeGraph, dependent_tus: &HashMap<&'a Path, &'a Path>) -> Vec<&'a Path> {
+    dependent_tus.par_iter().map(|(file, _)| *file).filter(|file| is_stale(file, graph.nodes.get(*file))).collect()
+}
+
+/// Counts each stale file against the main file it belongs to in `dependent_tus`.
+fn attribute_stale_files(
+    graph: &IncludeGraph,
+    main_files: &[PathBuf],
+    dependent_tus: &HashMap<&Path, &Path>,
+    stale_files: Vec<&Path>,
+) -> ReindexPrediction {
+    let roots: HashSet<&Path> = main_files.iter().map(PathBuf::as_path).collect();
     let (shardless_main_files, other_stale_files): (Vec<&Path>, Vec<&Path>) =
         stale_files.into_iter().partition(|file| roots.contains(file) && !graph.nodes.contains_key(*file));
     let reindexed_tus: BTreeSet<&Path> = other_stale_files.iter().map(|file| dependent_tus[file]).collect();
