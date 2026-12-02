@@ -7,4 +7,5 @@ pub mod path_map;
 pub mod reindex_prediction;
 pub mod shard_relocation;
 pub mod string_map_order;
+pub mod target_prediction;
 pub mod worktree_relocation;

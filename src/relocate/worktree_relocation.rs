@@ -11,14 +11,11 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
-use super::cdb_relocation::{CDB_RELATIVE_PATHS, CdbOutcome, CdbRelocationRequest, LinkSkipReason, find_cdb, relocate_cdb};
+use super::cdb_relocation::{CdbOutcome, CdbRelocationRequest, LinkSkipReason, find_cdb, relocate_cdb};
 use super::donor_selection::find_donor;
 use super::index_relocation::{INDEX_RELATIVE_DIR, IndexRelocationReport, IndexRelocationRequest, relocate_index};
 use super::path_map::{PathMap, RootMapping};
-use super::reindex_prediction::{
-    IncludeGraph, ReindexPrediction, graph_string_map_probing, graph_tus, load_cdb_main_files, load_external_nodes, load_include_graph,
-    load_nested_project_nodes, predict_reindex, without_nested_main_files,
-};
+use super::target_prediction::{TargetPrediction, TargetPredictionRequest, predict_target_reindex};
 use crate::format::string_table::TableCompression;
 use crate::git::GitRepo;
 use crate::git::worktree_changes::find_deleted_files;
@@ -70,14 +67,6 @@ pub struct WorktreeRelocationReport {
 pub enum PredictionOutcome {
     Predicted(TargetPrediction),
     Unavailable { reason: String },
-}
-
-#[derive(Clone, Debug)]
-pub struct TargetPrediction {
-    pub reindex: ReindexPrediction,
-    /// False when no usable compilation database lists the main files, so the prediction walks the TUs
-    /// of the index and holds only once the target has a database.
-    pub has_cdb_main_files: bool,
 }
 
 /// The report as `relocate --json` prints it, with complete path lists where the text summary truncates.
@@ -158,19 +147,6 @@ struct ResolvedDonor {
     selection: DonorSelection,
 }
 
-/// A compilation database listing the target's main files, and the mapping its paths still need
-/// (`None` when they are the target's already).
-struct MainFileSource<'a> {
-    cdb_path: PathBuf,
-    path_map: Option<&'a PathMap>,
-}
-
-/// The main files clangd loads, and whether a compilation database listed them.
-struct MainFiles {
-    paths: Vec<PathBuf>,
-    is_from_cdb: bool,
-}
-
 pub fn relocate_worktree(request: &WorktreeRelocationRequest) -> Result<WorktreeRelocationReport> {
     let started = Instant::now();
     let target_root = resolve_target_root(request.target_root.as_deref())?;
@@ -190,8 +166,16 @@ pub fn relocate_worktree(request: &WorktreeRelocationRequest) -> Result<Worktree
     warn_about_index(&index, &donor.root);
     let cdb = place_cdb(request, &donor.root, &target_root, &path_map);
     let has_target_cdb = matches!(cdb, CdbOutcome::Written(_)) || find_cdb(&target_root).is_some();
-    let prediction = predict(request, &donor.root, &target_root, &path_map, &cdb, &deleted_files)
-        .map_or_else(|error| unavailable_prediction(&error), PredictionOutcome::Predicted);
+    let prediction = predict_target_reindex(&TargetPredictionRequest {
+        donor_root: &donor.root,
+        target_root: &target_root,
+        path_map: &path_map,
+        cdb: &cdb,
+        deleted_files: &deleted_files,
+        is_dry_run: request.is_dry_run,
+        user_index_dir: request.user_index_dir.as_deref(),
+    })
+    .map_or_else(|error| unavailable_prediction(&error), PredictionOutcome::Predicted);
 
     Ok(WorktreeRelocationReport {
         donor_root: donor.root,
@@ -365,99 +349,6 @@ fn unavailable_prediction(error: &anyhow::Error) -> PredictionOutcome {
     let reason = format!("{error:#}");
     log::warn!("cannot predict what clangd reindexes: {reason}");
     PredictionOutcome::Unavailable { reason }
-}
-
-fn predict(
-    request: &WorktreeRelocationRequest,
-    donor_root: &Path,
-    target_root: &Path,
-    path_map: &PathMap,
-    cdb: &CdbOutcome,
-    deleted_files: &HashSet<PathBuf>,
-) -> Result<TargetPrediction> {
-    let nested_dirs = nested_project_dirs(target_root, target_cdb_path(cdb, target_root).as_deref());
-    let mut graph = load_target_graph(request.is_dry_run, donor_root, target_root, path_map, deleted_files)?;
-    for nested_dir in &nested_dirs {
-        load_nested_project_nodes(&mut graph, nested_dir)?;
-    }
-    if let Some(user_index_dir) = &request.user_index_dir {
-        let external_nodes = load_external_nodes(&graph, target_root, user_index_dir)?;
-        graph.nodes.extend(external_nodes);
-    }
-    let main_file_source = find_main_file_source(cdb, request.is_dry_run, donor_root, target_root, path_map);
-    let main_files = load_main_files(main_file_source, &graph);
-    let governed_main_files = without_nested_main_files(main_files.paths, &nested_dirs);
-    Ok(TargetPrediction { reindex: predict_reindex(&graph, &governed_main_files), has_cdb_main_files: main_files.is_from_cdb })
-}
-
-/// The main files of `source`, or the TUs of `graph` when there is no usable compilation database.
-fn load_main_files(source: Option<MainFileSource>, graph: &IncludeGraph) -> MainFiles {
-    let Some(source) = source else {
-        return MainFiles { paths: graph_tus(graph), is_from_cdb: false };
-    };
-    match load_cdb_main_files(&source.cdb_path, source.path_map, graph_string_map_probing(graph)) {
-        Ok(paths) => MainFiles { paths, is_from_cdb: true },
-        Err(error) => {
-            log::warn!("predicting from the TUs in the index instead: {error:#}");
-            MainFiles { paths: graph_tus(graph), is_from_cdb: false }
-        }
-    }
-}
-
-/// The directories under `target_root` that clangd treats as projects of their own: the parents other
-/// than the root of [`CDB_RELATIVE_PATHS`], such as an in-tree `build/`, that hold a compilation
-/// database or will hold `target_cdb_path`.
-fn nested_project_dirs(target_root: &Path, target_cdb_path: Option<&Path>) -> Vec<PathBuf> {
-    let cdb_paths = CDB_RELATIVE_PATHS.iter().map(|relative_path| target_root.join(relative_path));
-    let nested_cdb_paths = cdb_paths.filter(|cdb_path| cdb_path.parent() != Some(target_root));
-    let present_cdb_paths = nested_cdb_paths.filter(|cdb_path| cdb_path.is_file() || Some(cdb_path.as_path()) == target_cdb_path);
-    present_cdb_paths.filter_map(|cdb_path| cdb_path.parent().map(Path::to_path_buf)).collect()
-}
-
-/// After a real run the target's shards form the graph; a dry run wrote none, so the donor's shards
-/// are read with paths mapped instead, leaving out those of deleted files as a real run does.
-fn load_target_graph(
-    is_dry_run: bool,
-    donor_root: &Path,
-    target_root: &Path,
-    path_map: &PathMap,
-    deleted_files: &HashSet<PathBuf>,
-) -> Result<IncludeGraph> {
-    if !is_dry_run {
-        return load_include_graph(&target_root.join(INDEX_RELATIVE_DIR), &PathMap::new(&[])?);
-    }
-    let mut graph = load_include_graph(&donor_root.join(INDEX_RELATIVE_DIR), path_map)?;
-    graph.nodes.retain(|path, _| !deleted_files.contains(path));
-    Ok(graph)
-}
-
-/// The compilation database clangd will read in the target; in a dry run that writes one, the donor's
-/// with paths still to map. `None` when the target has none.
-fn find_main_file_source<'a>(
-    cdb: &CdbOutcome,
-    is_dry_run: bool,
-    donor_root: &Path,
-    target_root: &Path,
-    path_map: &'a PathMap,
-) -> Option<MainFileSource<'a>> {
-    let is_unwritten_cdb = is_dry_run && matches!(cdb, CdbOutcome::Written(_));
-    if is_unwritten_cdb {
-        return find_cdb(donor_root)
-            .map(|relative_path| MainFileSource { cdb_path: donor_root.join(relative_path), path_map: Some(path_map) });
-    }
-    target_cdb_path(cdb, target_root).map(|cdb_path| MainFileSource { cdb_path, path_map: None })
-}
-
-/// The compilation database the target has, or will have once a dry run's database is written.
-fn target_cdb_path(cdb: &CdbOutcome, target_root: &Path) -> Option<PathBuf> {
-    match cdb {
-        CdbOutcome::Written(cdb_path) | CdbOutcome::KeptExisting(cdb_path) => Some(cdb_path.clone()),
-        CdbOutcome::NotRequested { is_target_cdb_present: true }
-        | CdbOutcome::SkippedLink { .. }
-        | CdbOutcome::KeptTracked(_)
-        | CdbOutcome::Failed { .. } => find_cdb(target_root).map(|relative_path| target_root.join(relative_path)),
-        CdbOutcome::NotRequested { is_target_cdb_present: false } | CdbOutcome::DonorCdbMissing => None,
-    }
 }
 
 impl WorktreeRelocationReport {

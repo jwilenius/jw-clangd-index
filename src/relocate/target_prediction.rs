@@ -1,0 +1,125 @@
+//! Predicts what clangd reindexes in the target of a relocation: gathers the index the target holds and
+//! the main files clangd loads there, then walks them with [`predict_reindex`].
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use anyhow::Result;
+
+use super::cdb_relocation::{CDB_RELATIVE_PATHS, CdbOutcome, find_cdb};
+use super::index_relocation::INDEX_RELATIVE_DIR;
+use super::path_map::PathMap;
+use super::reindex_prediction::{
+    IncludeGraph, ReindexPrediction, graph_string_map_probing, graph_tus, load_cdb_main_files, load_external_nodes, load_include_graph,
+    load_nested_project_nodes, predict_reindex, without_nested_main_files,
+};
+
+pub struct TargetPredictionRequest<'a> {
+    pub donor_root: &'a Path,
+    pub target_root: &'a Path,
+    /// Maps the donor's paths to the target's.
+    pub path_map: &'a PathMap,
+    /// What the relocation did, or in a dry run would do, with the compilation database.
+    pub cdb: &'a CdbOutcome,
+    /// The files deleted in the target, whose shards the relocation skips.
+    pub deleted_files: &'a HashSet<PathBuf>,
+    /// True when the relocation wrote nothing, so the target does not hold the index and database yet.
+    pub is_dry_run: bool,
+    /// clangd's index of the files outside every project; `None` when unknown, so such files count as
+    /// having no shard.
+    pub user_index_dir: Option<&'a Path>,
+}
+
+#[derive(Clone, Debug)]
+pub struct TargetPrediction {
+    pub reindex: ReindexPrediction,
+    /// False when no usable compilation database lists the main files, so the prediction walks the TUs
+    /// of the index and holds only once the target has a database.
+    pub has_cdb_main_files: bool,
+}
+
+/// A compilation database listing the target's main files, and the mapping its paths still need
+/// (`None` when they are the target's already).
+struct MainFileSource<'a> {
+    cdb_path: PathBuf,
+    path_map: Option<&'a PathMap>,
+}
+
+/// The main files clangd loads, and whether a compilation database listed them.
+struct MainFiles {
+    paths: Vec<PathBuf>,
+    is_from_cdb: bool,
+}
+
+pub fn predict_target_reindex(request: &TargetPredictionRequest) -> Result<TargetPrediction> {
+    let nested_dirs = nested_project_dirs(request.target_root, target_cdb_path(request.cdb, request.target_root).as_deref());
+    let mut graph = load_target_graph(request)?;
+    for nested_dir in &nested_dirs {
+        load_nested_project_nodes(&mut graph, nested_dir)?;
+    }
+    if let Some(user_index_dir) = request.user_index_dir {
+        let external_nodes = load_external_nodes(&graph, request.target_root, user_index_dir)?;
+        graph.nodes.extend(external_nodes);
+    }
+    let main_files = load_main_files(find_main_file_source(request), &graph);
+    let governed_main_files = without_nested_main_files(main_files.paths, &nested_dirs);
+    Ok(TargetPrediction { reindex: predict_reindex(&graph, &governed_main_files), has_cdb_main_files: main_files.is_from_cdb })
+}
+
+/// The main files of `source`, or the TUs of `graph` when there is no usable compilation database.
+fn load_main_files(source: Option<MainFileSource>, graph: &IncludeGraph) -> MainFiles {
+    let Some(source) = source else {
+        return MainFiles { paths: graph_tus(graph), is_from_cdb: false };
+    };
+    match load_cdb_main_files(&source.cdb_path, source.path_map, graph_string_map_probing(graph)) {
+        Ok(paths) => MainFiles { paths, is_from_cdb: true },
+        Err(error) => {
+            log::warn!("predicting from the TUs in the index instead: {error:#}");
+            MainFiles { paths: graph_tus(graph), is_from_cdb: false }
+        }
+    }
+}
+
+/// The directories under `target_root` that clangd treats as projects of their own: the parents other
+/// than the root of [`CDB_RELATIVE_PATHS`], such as an in-tree `build/`, that hold a compilation
+/// database or will hold `target_cdb_path`.
+fn nested_project_dirs(target_root: &Path, target_cdb_path: Option<&Path>) -> Vec<PathBuf> {
+    let cdb_paths = CDB_RELATIVE_PATHS.iter().map(|relative_path| target_root.join(relative_path));
+    let nested_cdb_paths = cdb_paths.filter(|cdb_path| cdb_path.parent() != Some(target_root));
+    let present_cdb_paths = nested_cdb_paths.filter(|cdb_path| cdb_path.is_file() || Some(cdb_path.as_path()) == target_cdb_path);
+    present_cdb_paths.filter_map(|cdb_path| cdb_path.parent().map(Path::to_path_buf)).collect()
+}
+
+/// After a real run the target's shards form the graph; a dry run wrote none, so the donor's shards
+/// are read with paths mapped instead, leaving out those of deleted files as a real run does.
+fn load_target_graph(request: &TargetPredictionRequest) -> Result<IncludeGraph> {
+    if !request.is_dry_run {
+        return load_include_graph(&request.target_root.join(INDEX_RELATIVE_DIR), &PathMap::new(&[])?);
+    }
+    let mut graph = load_include_graph(&request.donor_root.join(INDEX_RELATIVE_DIR), request.path_map)?;
+    graph.nodes.retain(|path, _| !request.deleted_files.contains(path));
+    Ok(graph)
+}
+
+/// The compilation database clangd will read in the target; in a dry run that writes one, the donor's
+/// with paths still to map. `None` when the target has none.
+fn find_main_file_source<'a>(request: &TargetPredictionRequest<'a>) -> Option<MainFileSource<'a>> {
+    let is_unwritten_cdb = request.is_dry_run && matches!(request.cdb, CdbOutcome::Written(_));
+    if is_unwritten_cdb {
+        return find_cdb(request.donor_root)
+            .map(|relative_path| MainFileSource { cdb_path: request.donor_root.join(relative_path), path_map: Some(request.path_map) });
+    }
+    target_cdb_path(request.cdb, request.target_root).map(|cdb_path| MainFileSource { cdb_path, path_map: None })
+}
+
+/// The compilation database the target has, or will have once a dry run's database is written.
+fn target_cdb_path(cdb: &CdbOutcome, target_root: &Path) -> Option<PathBuf> {
+    match cdb {
+        CdbOutcome::Written(cdb_path) | CdbOutcome::KeptExisting(cdb_path) => Some(cdb_path.clone()),
+        CdbOutcome::NotRequested { is_target_cdb_present: true }
+        | CdbOutcome::SkippedLink { .. }
+        | CdbOutcome::KeptTracked(_)
+        | CdbOutcome::Failed { .. } => find_cdb(target_root).map(|relative_path| target_root.join(relative_path)),
+        CdbOutcome::NotRequested { is_target_cdb_present: false } | CdbOutcome::DonorCdbMissing => None,
+    }
+}
