@@ -2,17 +2,20 @@
 //! the main files clangd loads there, then walks them with [`predict_reindex`].
 
 use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
 use super::cdb_relocation::{CDB_RELATIVE_PATHS, CdbOutcome, find_cdb};
-use super::index_relocation::INDEX_RELATIVE_DIR;
+use super::index_relocation::{INDEX_RELATIVE_DIR, list_shards};
 use super::path_map::PathMap;
 use super::reindex_prediction::{
     IncludeGraph, ReindexPrediction, graph_string_map_probing, graph_tus, load_cdb_main_files, load_external_nodes, load_include_graph,
     load_nested_project_nodes, predict_reindex, without_nested_main_files,
 };
+use super::shard_relocation::shard_file_name;
 
 pub struct TargetPredictionRequest<'a> {
     pub donor_root: &'a Path,
@@ -124,10 +127,21 @@ fn load_target_graph(request: &TargetPredictionRequest) -> Result<IncludeGraph> 
     if !target_index_dir.is_dir() {
         return Ok(donor_graph);
     }
-    let held_graph = load_include_graph(&target_index_dir, &identity_map)?;
-    let (mut graph, replacing_graph) = if request.is_overwrite { (held_graph, donor_graph) } else { (donor_graph, held_graph) };
-    graph.nodes.extend(replacing_graph.nodes);
+    if !request.is_overwrite {
+        drop_held_nodes(&mut donor_graph, &target_index_dir)?;
+    }
+    let mut graph = load_include_graph(&target_index_dir, &identity_map)?;
+    graph.nodes.extend(donor_graph.nodes);
     Ok(graph)
+}
+
+/// Drops the nodes whose shard file `target_index_dir` holds: a run that keeps existing shards leaves
+/// such a file alone, even one clangd cannot read.
+fn drop_held_nodes(donor_graph: &mut IncludeGraph, target_index_dir: &Path) -> Result<()> {
+    let held_shards = list_shards(target_index_dir)?;
+    let held_names: HashSet<&OsStr> = held_shards.iter().filter_map(|shard| shard.file_name()).collect();
+    donor_graph.nodes.retain(|path, _| !held_names.contains(shard_file_name(path.as_os_str().as_bytes()).as_os_str()));
+    Ok(())
 }
 
 /// The compilation database clangd will read in the target; in a dry run that writes one, the donor's

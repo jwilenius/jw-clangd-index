@@ -206,6 +206,20 @@ fn relocate_dry_run_predicts_donor_shard_replaces_fresh_shard_unless_keep_existi
 }
 
 #[test]
+fn relocate_dry_run_predicts_no_shard_where_kept_shard_has_unsupported_version() {
+    let repos = repos_with_complete_and_partial_donor();
+    write_fresh_tu_shards(&repos.worktree, &DONOR_CHOICE_TUS[2..]);
+    let index_dir = repos.worktree.join(INDEX_RELATIVE_DIR);
+    let held_shard = index_dir.join(shard_names(&index_dir).into_iter().next().unwrap());
+    fs::write(&held_shard, with_version(&fs::read(&held_shard).unwrap(), UNSUPPORTED_VERSION)).unwrap();
+
+    let run = run_tool(&repos.worktree, &["relocate", "--dry-run", "--keep-existing", "--from", repos.main.to_str().unwrap()]);
+
+    assert_eq!(run.exit_code, SUCCESS_EXIT_CODE, "{}", run.stderr);
+    assert_contains(&run.stdout, "reindex:  1 TUs predicted (1 stale files), 1 CDB entries without a shard\n          src/tu1.cpp\n");
+}
+
+#[test]
 fn relocate_keeps_shard_of_ignored_file_removed_only_from_index() {
     let repos = indexed_repo_with_worktree();
     let gitignore = repos.worktree.join(".gitignore");
