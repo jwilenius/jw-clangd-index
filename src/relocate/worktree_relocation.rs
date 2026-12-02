@@ -179,6 +179,7 @@ pub fn relocate_worktree(request: &WorktreeRelocationRequest) -> Result<Worktree
         cdb: &cdb,
         deleted_files: &deleted_files,
         is_dry_run: request.is_dry_run,
+        is_overwrite: request.is_overwrite,
         user_index_dir: request.user_index_dir.as_deref(),
     })
     .map_or_else(|error| unavailable_prediction(&error), PredictionOutcome::Predicted);
@@ -246,6 +247,7 @@ fn preview_target_index(request: &WorktreeRelocationRequest, candidate: &DonorCa
         cdb: &cdb,
         deleted_files: &deleted_files,
         is_dry_run,
+        is_overwrite: request.is_overwrite,
         user_index_dir: request.user_index_dir.as_deref(),
     })
 }

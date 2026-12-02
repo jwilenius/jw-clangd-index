@@ -25,6 +25,8 @@ pub struct TargetPredictionRequest<'a> {
     pub deleted_files: &'a HashSet<PathBuf>,
     /// True when the relocation wrote nothing, so the target does not hold the index and database yet.
     pub is_dry_run: bool,
+    /// True when the relocation replaces the shards the target holds already, instead of keeping them.
+    pub is_overwrite: bool,
     /// clangd's index of the files outside every project; `None` when unknown, so such files count as
     /// having no shard.
     pub user_index_dir: Option<&'a Path>,
@@ -108,14 +110,23 @@ fn nested_project_dirs(target_root: &Path, target_cdb_path: Option<&Path>) -> Ve
     present_cdb_paths.filter_map(|cdb_path| cdb_path.parent().map(Path::to_path_buf)).collect()
 }
 
-/// After a real run the target's shards form the graph; a dry run wrote none, so the donor's shards
-/// are read with paths mapped instead, leaving out those of deleted files as a real run does.
+/// After a real run the target's shards form the graph. A dry run wrote none, so the graph is what a
+/// real run would leave: the donor's shards with paths mapped, without those of deleted files, and
+/// the shards the target holds already, which the donor's replace only when `is_overwrite`.
 fn load_target_graph(request: &TargetPredictionRequest) -> Result<IncludeGraph> {
+    let target_index_dir = request.target_root.join(INDEX_RELATIVE_DIR);
+    let identity_map = PathMap::new(&[])?;
     if !request.is_dry_run {
-        return load_include_graph(&request.target_root.join(INDEX_RELATIVE_DIR), &PathMap::new(&[])?);
+        return load_include_graph(&target_index_dir, &identity_map);
     }
-    let mut graph = load_include_graph(&request.donor_root.join(INDEX_RELATIVE_DIR), request.path_map)?;
-    graph.nodes.retain(|path, _| !request.deleted_files.contains(path));
+    let mut donor_graph = load_include_graph(&request.donor_root.join(INDEX_RELATIVE_DIR), request.path_map)?;
+    donor_graph.nodes.retain(|path, _| !request.deleted_files.contains(path));
+    if !target_index_dir.is_dir() {
+        return Ok(donor_graph);
+    }
+    let held_graph = load_include_graph(&target_index_dir, &identity_map)?;
+    let (mut graph, replacing_graph) = if request.is_overwrite { (held_graph, donor_graph) } else { (donor_graph, held_graph) };
+    graph.nodes.extend(replacing_graph.nodes);
     Ok(graph)
 }
 

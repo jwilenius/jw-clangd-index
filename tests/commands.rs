@@ -178,6 +178,34 @@ fn relocate_from_given_donor_bypasses_donor_choice() {
 }
 
 #[test]
+fn relocate_chooses_partial_donor_that_completes_shards_target_holds() {
+    let repos = repos_with_complete_and_partial_donor();
+    write_fresh_tu_shards(&repos.worktree, &DONOR_CHOICE_TUS[1..]);
+
+    let run = run_tool(&repos.worktree, &["relocate", "--dry-run"]);
+
+    assert_eq!(run.exit_code, SUCCESS_EXIT_CODE, "{}", run.stderr);
+    let partial = repos.base.join("partial");
+    assert_contains(&run.stdout, &format!("donor:    {} (least reindexing of 2 indexed worktrees, 0 files differ)\n", partial.display()));
+    assert_contains(&run.stdout, "reindex:  0 TUs predicted (0 stale files), 0 CDB entries without a shard\n");
+}
+
+#[test]
+fn relocate_dry_run_predicts_donor_shard_replaces_fresh_shard_unless_keep_existing() {
+    let repos = repos_with_complete_and_partial_donor();
+    write_fresh_tu_shards(&repos.worktree, &DONOR_CHOICE_TUS[1..2]);
+    let main = repos.main.to_str().unwrap();
+
+    let replacing_run = run_tool(&repos.worktree, &["relocate", "--dry-run", "--from", main]);
+    let keeping_run = run_tool(&repos.worktree, &["relocate", "--dry-run", "--keep-existing", "--from", main]);
+
+    assert_eq!(replacing_run.exit_code, SUCCESS_EXIT_CODE, "{}", replacing_run.stderr);
+    assert_contains(&replacing_run.stdout, "reindex:  1 TUs predicted (1 stale files), 0 CDB entries without a shard\n");
+    assert_eq!(keeping_run.exit_code, SUCCESS_EXIT_CODE, "{}", keeping_run.stderr);
+    assert_contains(&keeping_run.stdout, "reindex:  0 TUs predicted (0 stale files), 0 CDB entries without a shard\n");
+}
+
+#[test]
 fn relocate_keeps_shard_of_ignored_file_removed_only_from_index() {
     let repos = indexed_repo_with_worktree();
     let gitignore = repos.worktree.join(".gitignore");
