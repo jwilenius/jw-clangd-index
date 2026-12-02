@@ -39,7 +39,7 @@ export interface CatchUpRefreshFacts {
   readonly rootFileTexts: ReadonlyMap<string, string>;
   /** The root has a {@link BAZEL_OUT_NAME} entry, a dangling symlink included. */
   readonly hasBazelOut: boolean;
-  /** The extension recorded an earlier catch-up refresh of the worktree. */
+  /** The extension recorded an earlier refresh of the worktree, after a relocation or a catch-up. */
   readonly wasRefreshedBefore: boolean;
   readonly refresh: RefreshDecision;
 }

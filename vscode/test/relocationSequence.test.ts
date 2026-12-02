@@ -25,8 +25,12 @@ const SUMMARY: RelocationSummary = {
 };
 const RELOCATED: RelocationResult = { kind: "relocated", summary: SUMMARY };
 
-/** Steps that record the order in which the sequence calls them. */
-function recordingSteps(relocation: RelocationResult, refresh: CompileCommandsRefreshResult): { steps: RelocationSteps; calls: string[] } {
+/** Steps that record the order in which the sequence calls them; `bazel-out` exists after the refresh unless `hasBazelOutAfter` is false. */
+function recordingSteps(
+  relocation: RelocationResult,
+  refresh: CompileCommandsRefreshResult,
+  hasBazelOutAfter = true,
+): { steps: RelocationSteps; calls: string[] } {
   const calls: string[] = [];
   const steps: RelocationSteps = {
     relocate: async () => {
@@ -39,6 +43,13 @@ function recordingSteps(relocation: RelocationResult, refresh: CompileCommandsRe
     refreshCompileCommands: async () => {
       calls.push("refresh");
       return refresh;
+    },
+    hasBazelOut: async () => {
+      calls.push("checkBazelOut");
+      return hasBazelOutAfter;
+    },
+    recordRefresh: async () => {
+      calls.push("record");
     },
     isClangdActive: () => true,
     restartClangd: async () => {
@@ -65,22 +76,33 @@ describe("runRelocationSequence", () => {
     const result = await runRelocationSequence(steps);
 
     assert.deepEqual(result, { kind: "relocated", summary: SUMMARY, refresh });
-    assert.deepEqual(calls, ["relocate", "report", "refresh", "restart"]);
+    assert.deepEqual(calls, ["relocate", "report", "refresh", "checkBazelOut", "restart"]);
   });
 
   it("still restarts clangd once after a failed or cancelled refresh", async () => {
-    const outcomes: CompileCommandsRefreshResult[] = [
-      { kind: "failed", commandLine: COMMAND_LINE, reason: "exit code 1" },
-      { kind: "cancelled", commandLine: COMMAND_LINE },
+    const cases: { refresh: CompileCommandsRefreshResult; expectedCalls: string[] }[] = [
+      {
+        refresh: { kind: "failed", commandLine: COMMAND_LINE, reason: "exit code 1" },
+        expectedCalls: ["relocate", "report", "refresh", "checkBazelOut", "restart"],
+      },
+      { refresh: { kind: "cancelled", commandLine: COMMAND_LINE }, expectedCalls: ["relocate", "report", "refresh", "restart"] },
     ];
-    for (const refresh of outcomes) {
+    for (const { refresh, expectedCalls } of cases) {
       const { steps, calls } = recordingSteps(RELOCATED, refresh);
 
       const result = await runRelocationSequence(steps);
 
       assert.deepEqual(result, { kind: "relocated", summary: SUMMARY, refresh });
-      assert.deepEqual(calls, ["relocate", "report", "refresh", "restart"]);
+      assert.deepEqual(calls, expectedCalls);
     }
+  });
+
+  it("records a completed refresh that left no bazel-out, before restarting clangd", async () => {
+    const { steps, calls } = recordingSteps(RELOCATED, { kind: "succeeded", commandLine: COMMAND_LINE }, false);
+
+    await runRelocationSequence(steps);
+
+    assert.deepEqual(calls, ["relocate", "report", "refresh", "checkBazelOut", "record", "restart"]);
   });
 
   it("restarts clangd once for the relocated shards when the refresh is skipped", async () => {

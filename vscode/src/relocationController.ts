@@ -46,7 +46,7 @@ const RELOCATE_TARGET_PLACEHOLDER = "Worktree to relocate the index into";
 const HOOK_REPOSITORY_PLACEHOLDER = "Repository to install the post-checkout hook in";
 /** `relocate --json` lists every predicted TU, which can be many thousand paths. */
 const CLI_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
-/** Global state key of the worktree roots whose catch-up refresh completed without creating `bazel-out`. */
+/** Global state key of the worktree roots whose refresh completed without creating `bazel-out`. */
 const REFRESHED_ROOTS_KEY = "refreshedWorktreeRoots";
 
 const SKIP_DESCRIPTIONS: Readonly<Record<Exclude<AutoRelocationDecision, "relocate">, string>> = {
@@ -221,6 +221,8 @@ export class RelocationController {
         relocate: () => this.runRelocation(folder, root, donorRoot, origin === "automatic"),
         reportRelocation: (summary) => this.reportRelocationSummary(summary, origin),
         refreshCompileCommands: () => this.refreshCompileCommands(folder, root),
+        hasBazelOut: () => hasRootEntry(root, BAZEL_OUT_NAME),
+        recordRefresh: () => this.recordRefreshedRoot(root),
         isClangdActive: isClangdActive,
         restartClangd: () => this.restartClangd(),
       });

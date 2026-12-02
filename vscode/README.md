@@ -131,7 +131,7 @@ This refresh uses the same progress notification, Cancel button, output channel,
 The extension logs why it skips the refresh in the `jw-clangd-index` output channel.
 
 The record of earlier refreshes exists because Bazel never creates `bazel-out` when a `.bazelrc` sets `--symlink_prefix` or `--experimental_convenience_symlinks=ignore`, and the extension would then refresh on every open.
-When a refresh ends without a cancel, successfully or not, and `bazel-out` is still missing, the extension records the worktree's absolute path in its global state.
+When a refresh, after a relocation or when the folder opens, ends without a cancel, successfully or not, and `bazel-out` is still missing, the extension records the worktree's absolute path in its global state.
 The extension skips a recorded worktree on later opens, in any workspace.
 It records no cancelled refresh, so the next open runs the refresh again.
 It records no refresh that created `bazel-out`, because `bazel-out` already stops a rerun, and a new worktree created later at the same path then gets its own refresh.
