@@ -76,7 +76,8 @@ jw-clangd-index relocate [--from DONOR_ROOT] [--to TARGET_ROOT] [--map OLD=NEW].
 - Paths under the donor root become paths under the target root; `--map` adds further roots, such as an out-of-tree build directory.
 - When the donor root as given (or as `git worktree list` prints it) goes through a symlink, paths under both forms are mapped.
 - The tool warns when no shard path, or no compilation database string, was under a mapped root.
-- Shards of files deleted in the target (relative to the donor's `HEAD`) are not copied.
+- Shards of files deleted in the target are not copied.
+  These are the files of the donor's `HEAD` that are gone from both the target's git index and its working tree, and the files of the target's git index that are gone from its working tree.
   A file removed only from the git index (`git rm --cached`) still exists, even when ignored, so it keeps its shard.
 - Shards that already exist in the target are replaced; `--keep-existing` keeps them.
 - Unless `--no-relocate-cdb` is given, it also copies the donor's `compile_commands.json` (or `build/compile_commands.json`) with paths rewritten.
@@ -225,6 +226,7 @@ It therefore counts both what differs and what the candidate never indexed:
 - A TU that the candidate's index lacks counts as a main file without a shard.
 - All candidates are scored against the main files that any candidate's prediction lists.
   A candidate without a compilation database, whose main files are only the TUs of its own index, is thereby charged for the TUs it lacks.
+  The score can therefore exceed what the summary predicts for the chosen donor, because the summary counts only the main files of the target's own database.
 - When the target has no database, or the relocation would replace it, each candidate's main files are its own database's entries with paths rewritten.
 
 The score shares the prediction's blind spots: the [Limitations](#limitations) apply, and a shard of an unsupported format version counts as missing.
