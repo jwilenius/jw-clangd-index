@@ -11,7 +11,7 @@ export function activate(context: vscode.ExtensionContext): void {
   // One folder at a time, including those added later, so that relocations do not compete for the disk.
   const queue = new SerialQueue<vscode.WorkspaceFolder>(
     (folder) => controller.autoRelocate(folder),
-    (folder, error) => log.error(`automatic relocation into ${folder.uri.fsPath} failed: ${String(error)}`),
+    (folder, error) => log.error(`automatic run for ${folder.uri.fsPath} failed: ${String(error)}`),
   );
   context.subscriptions.push(
     controller,

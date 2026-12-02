@@ -9,7 +9,6 @@ import {
   addRefreshedRoot,
   BAZEL_OUT_NAME,
   BAZEL_ROOT_FILE_NAMES,
-  type CatchUpRefreshDecision,
   type CatchUpSkipReason,
   type CompileCommandsRefreshResult,
   decideCatchUpRefresh,
@@ -65,7 +64,7 @@ const CATCH_UP_SKIP_DESCRIPTIONS: Readonly<Record<CatchUpSkipReason, string>> = 
   ...REFRESH_SKIP_DESCRIPTIONS,
   relocating: "a relocation into it is running, which refreshes them",
   bazelOutPresent: `${BAZEL_OUT_NAME} exists in the root, so Bazel has run there`,
-  refreshedBefore: "the extension refreshed them once already when it opened",
+  refreshedBefore: `the extension already refreshed them once and ${BAZEL_OUT_NAME} is still missing`,
 };
 
 /** Automatic runs report success in the status bar; commands the user started report in a notification. */
@@ -285,7 +284,16 @@ export class RelocationController {
 
   /** Refreshes the compile commands of a linked worktree that a relocation outside the extension, such as by the git hook, left without them. */
   private async catchUpRefresh(folder: vscode.WorkspaceFolder, root: string): Promise<void> {
-    const decision = await this.decideCatchUpRefresh(folder, root);
+    const rootFileTexts = await readRootFiles(root, BAZEL_ROOT_FILE_NAMES);
+    const hasBazelOut = await hasRootEntry(root, BAZEL_OUT_NAME);
+    // No await between reading and adding to runningRoots, so that a relocation command cannot start in between.
+    const decision = decideCatchUpRefresh({
+      isRelocating: this.runningRoots.has(root),
+      rootFileTexts,
+      hasBazelOut,
+      wasRefreshedBefore: this.readRefreshedRoots().includes(root),
+      refresh: this.decideRefresh(folder, rootFileTexts),
+    });
     if (decision.kind === "skip") {
       this.log.info(`${root}: not refreshing compile commands: ${CATCH_UP_SKIP_DESCRIPTIONS[decision.reason]}`);
       return;
@@ -304,19 +312,6 @@ export class RelocationController {
     } finally {
       this.runningRoots.delete(root);
     }
-  }
-
-  private async decideCatchUpRefresh(folder: vscode.WorkspaceFolder, root: string): Promise<CatchUpRefreshDecision> {
-    const rootFileTexts = await readRootFiles(root, BAZEL_ROOT_FILE_NAMES);
-    const hasBazelOut = await hasRootEntry(root, BAZEL_OUT_NAME);
-    // Read after the awaits, so that a relocation command started meanwhile counts.
-    return decideCatchUpRefresh({
-      isRelocating: this.runningRoots.has(root),
-      rootFileTexts,
-      hasBazelOut,
-      wasRefreshedBefore: this.readRefreshedRoots().includes(root),
-      refresh: this.decideRefresh(folder, rootFileTexts),
-    });
   }
 
   /** Global rather than workspace state, because a worktree is the same whichever workspace opens it, alone or in a multi-root workspace. */

@@ -27,7 +27,7 @@ Typical flow:
 It relocates nothing into:
 
 - the main worktree, a folder that is not a worktree root, or a folder outside git;
-- a repository with no indexed worktree yet, which it only logs;
+- a repository with no indexed worktree yet, for which it logs why;
 - a folder that is already indexed.
 
 In the last two cases, a linked worktree of a Bazel workspace where Bazel never ran still gets a [refresh](#worktrees-that-open-without-a-relocation).
@@ -52,7 +52,7 @@ Troubleshooting:
 - It acts only on the root of a linked git worktree: `git rev-parse --absolute-git-dir` differs from `--path-format=absolute --git-common-dir`.
   The main worktree, folders inside a worktree and folders outside git are left alone after that single `git rev-parse` call.
 - It counts the `*.idx` shards in `<folder>/.cache/clangd/index` and in each other worktree's index.
-  When no other worktree has shards, it only logs, so repositories that clangd never indexed stay quiet.
+  When no other worktree has shards, it relocates nothing and only logs that.
   When the folder already holds at least half as many shards as the largest other index, it logs that the folder is indexed and does not relocate.
   In both cases it may run a refresh instead, as [Worktrees that open without a relocation](#worktrees-that-open-without-a-relocation) describes.
   Otherwise it runs `jw-clangd-index relocate --json --keep-existing --to <folder>`, plus `--no-relocate-cdb` when `jwClangdIndex.relocateCdb` is off.
