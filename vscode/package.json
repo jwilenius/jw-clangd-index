@@ -62,7 +62,7 @@
           "type": "boolean",
           "default": true,
           "scope": "resource",
-          "markdownDescription": "Relocate an index into a linked git worktree that opens without one."
+          "markdownDescription": "Relocate an index into a linked git worktree that opens without one. Off also stops the compile-commands refresh of a linked Bazel worktree that opens without a relocation."
         },
         "jwClangdIndex.relocateCdb": {
           "type": "boolean",
@@ -77,7 +77,7 @@
           ],
           "default": null,
           "scope": "machine",
-          "markdownDescription": "Shell command line that regenerates `compile_commands.json` in the worktree root after a relocation, before clangd restarts. Unset (`null`) runs `bazel run //:refresh_compile_commands` when the root has `MODULE.bazel`, `WORKSPACE` or `WORKSPACE.bazel` and its `BUILD` or `BUILD.bazel` contains `name = \"refresh_compile_commands\"`, and nothing otherwise. An empty string runs nothing. Only user or remote settings can set it, so a repository's workspace settings cannot inject a command."
+          "markdownDescription": "Shell command line that regenerates `compile_commands.json` in the worktree root after a relocation, or when a linked worktree of a Bazel workspace opens without a relocation and without `bazel-out`, before clangd restarts. Unset (`null`) runs `bazel run //:refresh_compile_commands` when the root has `MODULE.bazel`, `WORKSPACE` or `WORKSPACE.bazel` and its `BUILD` or `BUILD.bazel` contains `name = \"refresh_compile_commands\"`, and nothing otherwise. An empty string runs nothing. Only user or remote settings can set it, so a repository's workspace settings cannot inject a command."
         }
       }
     }

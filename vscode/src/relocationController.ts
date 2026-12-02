@@ -6,19 +6,33 @@ import { isInsideExtension, resolveBinaryPath } from "./binaryPath";
 import { buildInstallHookArguments, buildRelocateArguments } from "./cliArguments";
 import { findCliFailure, interpretRelocationRun, type RelocationResult } from "./cliResult";
 import {
+  addRefreshedRoot,
+  BAZEL_OUT_NAME,
   BAZEL_ROOT_FILE_NAMES,
+  type CatchUpRefreshDecision,
+  type CatchUpSkipReason,
   type CompileCommandsRefreshResult,
+  decideCatchUpRefresh,
   decideCompileCommandsRefresh,
   interpretRefreshRun,
+  type RefreshDecision,
   type RefreshSkipReason,
 } from "./compileCommandsRefresh";
 import { describeCheckout, selectDonorWorktrees, type WorktreeEntry } from "./gitWorktree";
 import { type ProcessResult, runProcess } from "./processRunner";
 import { type AutoRelocationDecision, classifyFolder, decideAutoRelocation, decideCommandTarget } from "./relocationPolicy";
-import { type RelocationSequenceResult, runRelocationSequence } from "./relocationSequence";
+import { type RelocationSequenceResult, runCatchUpRefreshSequence, runRelocationSequence } from "./relocationSequence";
 import { describeRelocation, hasRelocationProblems, type RelocationSummary } from "./relocationSummary";
 import { runShellCommand, type ShellCommandResult } from "./shellCommandRunner";
-import { countIndexShards, countLargestDonorIndex, listWorktrees, readGitLocation, readRootFiles, resolveRealPath } from "./worktreeProbe";
+import {
+  countIndexShards,
+  countLargestDonorIndex,
+  hasRootEntry,
+  listWorktrees,
+  readGitLocation,
+  readRootFiles,
+  resolveRealPath,
+} from "./worktreeProbe";
 
 const CONFIGURATION_SECTION = "jwClangdIndex";
 const CLANGD_EXTENSION_ID = "llvm-vs-code-extensions.vscode-clangd";
@@ -32,6 +46,8 @@ const RELOCATE_TARGET_PLACEHOLDER = "Worktree to relocate the index into";
 const HOOK_REPOSITORY_PLACEHOLDER = "Repository to install the post-checkout hook in";
 /** `relocate --json` lists every predicted TU, which can be many thousand paths. */
 const CLI_MAX_BUFFER_BYTES = 64 * 1024 * 1024;
+/** Global state key of the worktree roots whose catch-up refresh completed without creating `bazel-out`. */
+const REFRESHED_ROOTS_KEY = "refreshedWorktreeRoots";
 
 const SKIP_DESCRIPTIONS: Readonly<Record<Exclude<AutoRelocationDecision, "relocate">, string>> = {
   noIndexedDonor: "no other worktree has a clangd index",
@@ -43,6 +59,13 @@ const REFRESH_SKIP_DESCRIPTIONS: Readonly<Record<RefreshSkipReason, string>> = {
   untrusted: "the workspace is not trusted",
   notBazelWorkspace: "no MODULE.bazel, WORKSPACE or WORKSPACE.bazel in the root",
   noRefreshTarget: 'neither BUILD nor BUILD.bazel in the root defines a target with name = "refresh_compile_commands"',
+};
+
+const CATCH_UP_SKIP_DESCRIPTIONS: Readonly<Record<CatchUpSkipReason, string>> = {
+  ...REFRESH_SKIP_DESCRIPTIONS,
+  relocating: "a relocation into it is running, which refreshes them",
+  bazelOutPresent: `${BAZEL_OUT_NAME} exists in the root, so Bazel has run there`,
+  refreshedBefore: "the extension refreshed them once already when it opened",
 };
 
 /** Automatic runs report success in the status bar; commands the user started report in a notification. */
@@ -65,7 +88,7 @@ interface CliRun {
 
 /** Runs `jw-clangd-index` for workspace folders and tells clangd about the relocated shards. */
 export class RelocationController {
-  /** Worktree roots with a relocation in progress. */
+  /** Worktree roots with a relocation or a catch-up refresh in progress. */
   private readonly runningRoots = new Set<string>();
   /** One per refresh command in progress, so that {@link dispose} can stop them. */
   private readonly refreshAborts = new Set<AbortController>();
@@ -73,9 +96,10 @@ export class RelocationController {
   constructor(
     private readonly log: vscode.LogOutputChannel,
     private readonly extensionRoot: string,
+    private readonly globalState: vscode.Memento,
   ) {}
 
-  /** Relocates into `folder` when it is a linked worktree with little of an index and the setting allows it. */
+  /** Relocates into `folder` when it is a linked worktree with little of an index and the setting allows it, else refreshes it when Bazel never ran there. */
   async autoRelocate(folder: vscode.WorkspaceFolder): Promise<void> {
     const settings = this.readSettings(folder);
     const isLocalFolder = folder.uri.scheme === "file";
@@ -95,7 +119,9 @@ export class RelocationController {
     }
     if (await this.isRelocationWanted(root)) {
       await this.relocate(folder, root, undefined, "automatic");
+      return;
     }
+    await this.catchUpRefresh(folder, root);
   }
 
   private async isRelocationWanted(root: string): Promise<boolean> {
@@ -180,7 +206,7 @@ export class RelocationController {
 
   private async relocate(folder: vscode.WorkspaceFolder, root: string, donorRoot: string | undefined, origin: RunOrigin): Promise<void> {
     if (this.runningRoots.has(root)) {
-      const message = `${MESSAGE_PREFIX}: a relocation into ${root} is already running`;
+      const message = `${MESSAGE_PREFIX}: a relocation or compile-commands refresh in ${root} is already running`;
       this.log.info(message);
       if (origin === "command") {
         void vscode.window.showInformationMessage(message);
@@ -195,7 +221,7 @@ export class RelocationController {
         relocate: () => this.runRelocation(folder, root, donorRoot, origin === "automatic"),
         reportRelocation: (summary) => this.reportRelocationSummary(summary, origin),
         refreshCompileCommands: () => this.refreshCompileCommands(folder, root),
-        isClangdActive: () => vscode.extensions.getExtension(CLANGD_EXTENSION_ID)?.isActive ?? false,
+        isClangdActive: isClangdActive,
         restartClangd: () => this.restartClangd(),
       });
       this.reportRelocation(result, origin);
@@ -220,18 +246,26 @@ export class RelocationController {
     return interpretRelocationRun(processResult);
   }
 
-  /** Regenerates the compilation database of a relocated worktree, while a notification offers to cancel it. */
+  /** Regenerates the compilation database of a relocated worktree. */
   private async refreshCompileCommands(folder: vscode.WorkspaceFolder, root: string): Promise<CompileCommandsRefreshResult> {
-    const decision = decideCompileCommandsRefresh({
-      commandSetting: this.readSettings(folder).refreshCommand,
-      isWorkspaceTrusted: vscode.workspace.isTrusted,
-      rootFileTexts: await readRootFiles(root, BAZEL_ROOT_FILE_NAMES),
-    });
+    const decision = this.decideRefresh(folder, await readRootFiles(root, BAZEL_ROOT_FILE_NAMES));
     if (decision.kind === "skip") {
       this.log.info(`${root}: not refreshing compile commands: ${REFRESH_SKIP_DESCRIPTIONS[decision.reason]}`);
       return { kind: "skipped" };
     }
-    const { commandLine } = decision;
+    return this.runRefresh(decision.commandLine, root);
+  }
+
+  private decideRefresh(folder: vscode.WorkspaceFolder, rootFileTexts: ReadonlyMap<string, string>): RefreshDecision {
+    return decideCompileCommandsRefresh({
+      commandSetting: this.readSettings(folder).refreshCommand,
+      isWorkspaceTrusted: vscode.workspace.isTrusted,
+      rootFileTexts,
+    });
+  }
+
+  /** Runs `commandLine` in `root`, while a notification offers to cancel it. */
+  private async runRefresh(commandLine: string, root: string): Promise<CompileCommandsRefreshResult> {
     this.log.info(`running \`${commandLine}\` in ${root}`);
     const progressOptions = {
       location: vscode.ProgressLocation.Notification,
@@ -245,6 +279,51 @@ export class RelocationController {
     const refresh = interpretRefreshRun(commandLine, shellResult);
     this.log.info(`\`${commandLine}\` finished: ${refresh.kind}`);
     return refresh;
+  }
+
+  /** Refreshes the compile commands of a linked worktree that a relocation outside the extension, such as by the git hook, left without them. */
+  private async catchUpRefresh(folder: vscode.WorkspaceFolder, root: string): Promise<void> {
+    const decision = await this.decideCatchUpRefresh(folder, root);
+    if (decision.kind === "skip") {
+      this.log.info(`${root}: not refreshing compile commands: ${CATCH_UP_SKIP_DESCRIPTIONS[decision.reason]}`);
+      return;
+    }
+    const { commandLine } = decision;
+    this.runningRoots.add(root);
+    try {
+      const refresh = await runCatchUpRefreshSequence({
+        refreshCompileCommands: () => this.runRefresh(commandLine, root),
+        hasBazelOut: () => hasRootEntry(root, BAZEL_OUT_NAME),
+        recordRefresh: () => this.recordRefreshedRoot(root),
+        isClangdActive: isClangdActive,
+        restartClangd: () => this.restartClangd(),
+      });
+      this.reportRefresh(refresh, "automatic");
+    } finally {
+      this.runningRoots.delete(root);
+    }
+  }
+
+  private async decideCatchUpRefresh(folder: vscode.WorkspaceFolder, root: string): Promise<CatchUpRefreshDecision> {
+    const rootFileTexts = await readRootFiles(root, BAZEL_ROOT_FILE_NAMES);
+    const hasBazelOut = await hasRootEntry(root, BAZEL_OUT_NAME);
+    // Read after the awaits, so that a relocation command started meanwhile counts.
+    return decideCatchUpRefresh({
+      isRelocating: this.runningRoots.has(root),
+      rootFileTexts,
+      hasBazelOut,
+      wasRefreshedBefore: this.readRefreshedRoots().includes(root),
+      refresh: this.decideRefresh(folder, rootFileTexts),
+    });
+  }
+
+  /** Global rather than workspace state, because a worktree is the same whichever workspace opens it, alone or in a multi-root workspace. */
+  private readRefreshedRoots(): readonly string[] {
+    return this.globalState.get<readonly string[]>(REFRESHED_ROOTS_KEY, []);
+  }
+
+  private async recordRefreshedRoot(root: string): Promise<void> {
+    await this.globalState.update(REFRESHED_ROOTS_KEY, addRefreshedRoot(this.readRefreshedRoots(), root));
   }
 
   private async runRefreshCommand(commandLine: string, root: string, token: vscode.CancellationToken): Promise<ShellCommandResult> {
@@ -378,6 +457,10 @@ export class RelocationController {
       refreshCommand: configuration.get<string | null>("refreshCompileCommands", null) ?? undefined,
     };
   }
+}
+
+function isClangdActive(): boolean {
+  return vscode.extensions.getExtension(CLANGD_EXTENSION_ID)?.isActive ?? false;
 }
 
 function isFile(filePath: string): boolean {
