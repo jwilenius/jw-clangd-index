@@ -11,6 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
+use rayon::prelude::*;
 
 use super::index_relocation::{INDEX_RELATIVE_DIR, list_shards};
 use super::reindex_prediction::{predict_reindex, without_nested_main_files};
@@ -57,7 +58,7 @@ struct CandidatePreview {
 pub fn find_donor(
     target_root: &Path,
     target_head: &str,
-    load_target_index: impl Fn(&DonorCandidate) -> Result<TargetIndex>,
+    load_target_index: impl Fn(&DonorCandidate) -> Result<TargetIndex> + Sync,
 ) -> Result<DonorChoice> {
     let mut candidates = list_candidates(target_root, target_head)?;
     let candidate_count = candidates.len();
@@ -96,16 +97,22 @@ fn compare_donors(left: &ScoredDonor, right: &ScoredDonor) -> Ordering {
 /// candidate whose own compilation database or index lists only some of the target's TUs is thereby
 /// charged for the others, instead of looking complete.
 ///
-/// A candidate whose target index cannot be loaded is left out, with a warning.
+/// A candidate whose target index cannot be loaded is left out, with a warning. The candidates are
+/// scored in parallel and returned in their order.
 pub fn score_candidates(
     candidates: Vec<DonorCandidate>,
-    load_target_index: impl Fn(&DonorCandidate) -> Result<TargetIndex>,
+    load_target_index: impl Fn(&DonorCandidate) -> Result<TargetIndex> + Sync,
 ) -> Vec<ScoredDonor> {
     let previews: Vec<CandidatePreview> =
-        candidates.into_iter().filter_map(|candidate| preview_candidate(candidate, &load_target_index)).collect();
+        candidates.into_par_iter().filter_map(|candidate| preview_candidate(candidate, &load_target_index)).collect();
     let known_main_files: BTreeSet<&Path> =
         previews.iter().flat_map(|preview| preview.target_index.main_files.iter().map(PathBuf::as_path)).collect();
-    previews.iter().map(|preview| score_candidate(preview, &known_main_files)).collect()
+    let scored_donors: Vec<ScoredDonor> = previews.par_iter().map(|preview| score_candidate(preview, &known_main_files)).collect();
+    for ScoredDonor { candidate, reindexed_tus } in &scored_donors {
+        let root = candidate.root.display();
+        log::debug!("donor candidate {root}: {reindexed_tus} TUs predicted to reindex, {} changed files", candidate.changed_files);
+    }
+    scored_donors
 }
 
 fn preview_candidate(
@@ -122,14 +129,7 @@ fn preview_candidate(
 }
 
 fn score_candidate(preview: &CandidatePreview, known_main_files: &BTreeSet<&Path>) -> ScoredDonor {
-    let candidate = preview.candidate.clone();
-    let reindexed_tus = count_reindexed_tus(&preview.target_index, known_main_files);
-    log::debug!(
-        "donor candidate {}: {reindexed_tus} TUs predicted to reindex, {} changed files",
-        candidate.root.display(),
-        candidate.changed_files
-    );
-    ScoredDonor { candidate, reindexed_tus }
+    ScoredDonor { candidate: preview.candidate.clone(), reindexed_tus: count_reindexed_tus(&preview.target_index, known_main_files) }
 }
 
 /// The main files that own a stale file plus those without a shard, when clangd loads the main files
