@@ -9,10 +9,14 @@ const REFRESH_TARGET_NAME = "refresh_compile_commands";
 /** A `name = "refresh_compile_commands"` attribute, which a mere `load` of the rule does not contain. */
 const REFRESH_TARGET_PATTERN = new RegExp(`\\bname\\s*=\\s*["']${REFRESH_TARGET_NAME}["']`);
 const SUCCESS_EXIT_CODE = 0;
+/** Bounds the worktree roots kept in the extension's global state, which no worktree removal clears. */
+const MAX_REFRESHED_ROOTS = 100;
 
 export const BAZEL_REFRESH_COMMAND_LINE = `bazel run //:${REFRESH_TARGET_NAME}`;
 /** The worktree root files that automatic detection reads. */
 export const BAZEL_ROOT_FILE_NAMES: readonly string[] = [...WORKSPACE_FILE_NAMES, ...BUILD_FILE_NAMES];
+/** The convenience symlink into the output base that Bazel creates in the workspace root on its first build or run. */
+export const BAZEL_OUT_NAME = "bazel-out";
 
 export interface RefreshFacts {
   /** The `jwClangdIndex.refreshCompileCommands` setting: `undefined` detects Bazel, blank disables, else a shell command line. */
@@ -26,6 +30,24 @@ export type RefreshSkipReason = "disabled" | "untrusted" | "notBazelWorkspace" |
 
 export type RefreshDecision =
   { readonly kind: "run"; readonly commandLine: string } | { readonly kind: "skip"; readonly reason: RefreshSkipReason };
+
+/** What decides the refresh of a linked worktree that opens without an automatic relocation, such as one the git hook relocated into. */
+export interface CatchUpRefreshFacts {
+  /** A relocation into the worktree is in progress, which runs its own refresh. */
+  readonly isRelocating: boolean;
+  /** As in {@link RefreshFacts}. */
+  readonly rootFileTexts: ReadonlyMap<string, string>;
+  /** The root has a {@link BAZEL_OUT_NAME} entry, a dangling symlink included. */
+  readonly hasBazelOut: boolean;
+  /** The extension recorded an earlier catch-up refresh of the worktree. */
+  readonly wasRefreshedBefore: boolean;
+  readonly refresh: RefreshDecision;
+}
+
+export type CatchUpSkipReason = RefreshSkipReason | "relocating" | "bazelOutPresent" | "refreshedBefore";
+
+export type CatchUpRefreshDecision =
+  { readonly kind: "run"; readonly commandLine: string } | { readonly kind: "skip"; readonly reason: CatchUpSkipReason };
 
 /** What the refresh after a relocation did; anything but `skipped` may have changed what clangd sees. */
 export type CompileCommandsRefreshResult =
@@ -51,8 +73,7 @@ export function decideCompileCommandsRefresh(facts: RefreshFacts): RefreshDecisi
 }
 
 function detectBazelRefresh(rootFileTexts: ReadonlyMap<string, string>): RefreshDecision {
-  const isBazelWorkspace = WORKSPACE_FILE_NAMES.some((name) => rootFileTexts.has(name));
-  if (!isBazelWorkspace) {
+  if (!isBazelWorkspace(rootFileTexts)) {
     return { kind: "skip", reason: "notBazelWorkspace" };
   }
   const hasRefreshTarget = BUILD_FILE_NAMES.some((name) => REFRESH_TARGET_PATTERN.test(rootFileTexts.get(name) ?? ""));
@@ -60,6 +81,37 @@ function detectBazelRefresh(rootFileTexts: ReadonlyMap<string, string>): Refresh
     return { kind: "skip", reason: "noRefreshTarget" };
   }
   return { kind: "run", commandLine: BAZEL_REFRESH_COMMAND_LINE };
+}
+
+function isBazelWorkspace(rootFileTexts: ReadonlyMap<string, string>): boolean {
+  return WORKSPACE_FILE_NAMES.some((name) => rootFileTexts.has(name));
+}
+
+/**
+ * Whether a linked worktree that opens without an automatic relocation needs a refresh, which it does when Bazel never ran in it.
+ * A missing {@link BAZEL_OUT_NAME} says so; a dangling one means Bazel ran there and its output base was removed since.
+ * The record of an earlier refresh stops a rerun on every open where Bazel never creates that symlink, as with `--symlink_prefix`.
+ */
+export function decideCatchUpRefresh(facts: CatchUpRefreshFacts): CatchUpRefreshDecision {
+  if (facts.isRelocating) {
+    return { kind: "skip", reason: "relocating" };
+  }
+  if (!isBazelWorkspace(facts.rootFileTexts)) {
+    return { kind: "skip", reason: "notBazelWorkspace" };
+  }
+  if (facts.hasBazelOut) {
+    return { kind: "skip", reason: "bazelOutPresent" };
+  }
+  if (facts.wasRefreshedBefore) {
+    return { kind: "skip", reason: "refreshedBefore" };
+  }
+  return facts.refresh;
+}
+
+/** `refreshedRoots` with `root` appended as the newest, dropping the oldest beyond {@link MAX_REFRESHED_ROOTS}. */
+export function addRefreshedRoot(refreshedRoots: readonly string[], root: string): string[] {
+  const otherRoots = refreshedRoots.filter((refreshedRoot) => refreshedRoot !== root);
+  return [...otherRoots, root].slice(-MAX_REFRESHED_ROOTS);
 }
 
 /** What a refresh run means for the user: only exit code 0 succeeds. */

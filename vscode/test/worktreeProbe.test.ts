@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 
-import { countIndexShards, countLargestDonorIndex, readGitLocation, resolveRealPath } from "../src/worktreeProbe";
+import { countIndexShards, countLargestDonorIndex, hasRootEntry, readGitLocation, resolveRealPath } from "../src/worktreeProbe";
 
 const INDEX_RELATIVE_DIR = path.join(".cache", "clangd", "index");
 /** Keeps the user's git configuration out of the test repository. */
@@ -110,5 +110,31 @@ describe("resolveRealPath", () => {
     const missing = path.join(root, "missing");
 
     assert.equal(await resolveRealPath(missing), missing);
+  });
+});
+
+describe("hasRootEntry", () => {
+  let root = "";
+  before(() => (root = makeTempDir()));
+  after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  it("finds a file, a directory and a symlink", async () => {
+    fs.writeFileSync(path.join(root, "file"), "");
+    fs.mkdirSync(path.join(root, "dir"));
+    fs.symlinkSync(path.join(root, "dir"), path.join(root, "link"));
+
+    assert.equal(await hasRootEntry(root, "file"), true);
+    assert.equal(await hasRootEntry(root, "dir"), true);
+    assert.equal(await hasRootEntry(root, "link"), true);
+  });
+
+  it("finds a dangling symlink", async () => {
+    fs.symlinkSync(path.join(root, "missing-target"), path.join(root, "dangling"));
+
+    assert.equal(await hasRootEntry(root, "dangling"), true);
+  });
+
+  it("does not find a missing entry", async () => {
+    assert.equal(await hasRootEntry(root, "missing"), false);
   });
 });

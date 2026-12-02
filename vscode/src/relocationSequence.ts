@@ -30,3 +30,29 @@ export async function runRelocationSequence(steps: RelocationSteps): Promise<Rel
   }
   return { kind: "relocated", summary: relocation.summary, refresh };
 }
+
+/** The effects of a catch-up refresh, which {@link runCatchUpRefreshSequence} puts in order. */
+export interface CatchUpRefreshSteps {
+  readonly refreshCompileCommands: () => Promise<CompileCommandsRefreshResult>;
+  readonly hasBazelOut: () => Promise<boolean>;
+  readonly recordRefresh: () => Promise<void>;
+  readonly isClangdActive: () => boolean;
+  readonly restartClangd: () => Promise<void>;
+}
+
+/**
+ * Refreshes the compile commands of a worktree that opened without a relocation, then restarts clangd once, whatever the outcome.
+ * A refresh that completed, even with a failure, is recorded only while `bazel-out` is still missing, because a present `bazel-out` already stops a rerun.
+ * Recording no more than that keeps a later worktree at a reused path from looking refreshed.
+ */
+export async function runCatchUpRefreshSequence(steps: CatchUpRefreshSteps): Promise<CompileCommandsRefreshResult> {
+  const refresh = await steps.refreshCompileCommands();
+  const isCompleted = refresh.kind === "succeeded" || refresh.kind === "failed";
+  if (isCompleted && !(await steps.hasBazelOut())) {
+    await steps.recordRefresh();
+  }
+  if (steps.isClangdActive()) {
+    await steps.restartClangd();
+  }
+  return refresh;
+}

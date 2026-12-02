@@ -3,7 +3,12 @@ import { describe, it } from "node:test";
 
 import type { RelocationResult } from "../src/cliResult";
 import type { CompileCommandsRefreshResult } from "../src/compileCommandsRefresh";
-import { type RelocationSteps, runRelocationSequence } from "../src/relocationSequence";
+import {
+  type CatchUpRefreshSteps,
+  type RelocationSteps,
+  runCatchUpRefreshSequence,
+  runRelocationSequence,
+} from "../src/relocationSequence";
 import type { RelocationSummary } from "../src/relocationSummary";
 
 const COMMAND_LINE = "bazel run //:refresh_compile_commands";
@@ -84,5 +89,76 @@ describe("runRelocationSequence", () => {
     await runRelocationSequence(steps);
 
     assert.deepEqual(calls, ["relocate", "report", "refresh", "restart"]);
+  });
+});
+
+interface CatchUpScenario {
+  readonly refresh: CompileCommandsRefreshResult;
+  readonly hasBazelOutAfter: boolean;
+  readonly isClangdActive: boolean;
+}
+
+/** Catch-up steps that record the order in which the sequence calls them. */
+function recordingCatchUpSteps(scenario: CatchUpScenario): { steps: CatchUpRefreshSteps; calls: string[] } {
+  const calls: string[] = [];
+  const steps: CatchUpRefreshSteps = {
+    refreshCompileCommands: async () => {
+      calls.push("refresh");
+      return scenario.refresh;
+    },
+    hasBazelOut: async () => {
+      calls.push("checkBazelOut");
+      return scenario.hasBazelOutAfter;
+    },
+    recordRefresh: async () => {
+      calls.push("record");
+    },
+    isClangdActive: () => scenario.isClangdActive,
+    restartClangd: async () => {
+      calls.push("restart");
+    },
+  };
+  return { steps, calls };
+}
+
+describe("runCatchUpRefreshSequence", () => {
+  const SUCCEEDED: CompileCommandsRefreshResult = { kind: "succeeded", commandLine: COMMAND_LINE };
+
+  it("records a completed refresh that left no bazel-out, then restarts clangd once", async () => {
+    const failed: CompileCommandsRefreshResult = { kind: "failed", commandLine: COMMAND_LINE, reason: "exit code 1" };
+    for (const refresh of [SUCCEEDED, failed]) {
+      const { steps, calls } = recordingCatchUpSteps({ refresh, hasBazelOutAfter: false, isClangdActive: true });
+
+      const result = await runCatchUpRefreshSequence(steps);
+
+      assert.deepEqual(result, refresh);
+      assert.deepEqual(calls, ["refresh", "checkBazelOut", "record", "restart"]);
+    }
+  });
+
+  it("does not record a refresh that created bazel-out", async () => {
+    const { steps, calls } = recordingCatchUpSteps({ refresh: SUCCEEDED, hasBazelOutAfter: true, isClangdActive: true });
+
+    await runCatchUpRefreshSequence(steps);
+
+    assert.deepEqual(calls, ["refresh", "checkBazelOut", "restart"]);
+  });
+
+  it("does not record a cancelled refresh, but still restarts clangd", async () => {
+    const cancelled: CompileCommandsRefreshResult = { kind: "cancelled", commandLine: COMMAND_LINE };
+    const { steps, calls } = recordingCatchUpSteps({ refresh: cancelled, hasBazelOutAfter: false, isClangdActive: true });
+
+    const result = await runCatchUpRefreshSequence(steps);
+
+    assert.deepEqual(result, cancelled);
+    assert.deepEqual(calls, ["refresh", "restart"]);
+  });
+
+  it("does not restart an inactive clangd", async () => {
+    const { steps, calls } = recordingCatchUpSteps({ refresh: SUCCEEDED, hasBazelOutAfter: false, isClangdActive: false });
+
+    await runCatchUpRefreshSequence(steps);
+
+    assert.deepEqual(calls, ["refresh", "checkBazelOut", "record"]);
   });
 });

@@ -79,3 +79,13 @@ export async function readRootFiles(root: string, names: readonly string[]): Pro
   }
   return texts;
 }
+
+/** Whether `root` has an entry `name` of any kind, a dangling symlink included. */
+export async function hasRootEntry(root: string, name: string): Promise<boolean> {
+  try {
+    await fs.lstat(path.join(root, name));
+    return true;
+  } catch {
+    return false;
+  }
+}
