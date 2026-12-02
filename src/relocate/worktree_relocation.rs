@@ -234,7 +234,8 @@ fn choose_donor_worktree(request: &WorktreeRelocationRequest, target_root: &Path
 }
 
 /// The index the target would hold with `candidate` as donor, as a dry run of the relocation predicts
-/// from it. Nothing is written, and what the relocation itself warns about is left to it.
+/// from it. Nothing is written. A warning about the candidate's compilation database or shards is
+/// logged here too, so it repeats when the candidate becomes the donor.
 fn preview_target_index(request: &WorktreeRelocationRequest, candidate: &DonorCandidate, target_root: &Path) -> Result<TargetIndex> {
     let path_map = build_path_map(&candidate.root, &candidate.listed_root, target_root, &request.extra_mappings)?;
     let deleted_files = read_deleted_files(&candidate.head, target_root).unwrap_or_default();
