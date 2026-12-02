@@ -74,7 +74,7 @@ pub fn find_donor(
         bail!("cannot predict what clangd reindexes with any of the {candidate_count} indexed worktrees as donor; pass --from DONOR_ROOT");
     };
     log::info!(
-        "donor {}: {} TUs predicted to reindex, the fewest of {candidate_count} indexed worktrees",
+        "donor {}: {} TUs for clangd to index, the fewest of {candidate_count} indexed worktrees",
         scored_donor.candidate.root.display(),
         scored_donor.reindexed_tus
     );
@@ -110,7 +110,7 @@ pub fn score_candidates(
     let scored_donors: Vec<ScoredDonor> = previews.par_iter().map(|preview| score_candidate(preview, &known_main_files)).collect();
     for ScoredDonor { candidate, reindexed_tus } in &scored_donors {
         let root = candidate.root.display();
-        log::debug!("donor candidate {root}: {reindexed_tus} TUs predicted to reindex, {} changed files", candidate.changed_files);
+        log::debug!("donor candidate {root}: {reindexed_tus} TUs for clangd to index, {} changed files", candidate.changed_files);
     }
     scored_donors
 }

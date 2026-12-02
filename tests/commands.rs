@@ -158,7 +158,7 @@ fn relocate_chooses_complete_donor_over_partial_donor_at_target_head() {
 
     assert_eq!(run.exit_code, SUCCESS_EXIT_CODE, "{}", run.stderr);
     let main = repos.main.display();
-    assert_contains(&run.stderr, &format!("[INFO ] donor {main}: 1 TUs predicted to reindex, the fewest of 2 indexed worktrees\n"));
+    assert_contains(&run.stderr, &format!("[INFO ] donor {main}: 1 TUs for clangd to index, the fewest of 2 indexed worktrees\n"));
     assert_contains(&run.stdout, &format!("donor:    {main} (least reindexing of 2 indexed worktrees, 1 files differ)\n"));
     assert_contains(&run.stdout, "shards:   3 relocated,");
     assert_contains(&run.stdout, "reindex:  1 TUs predicted (1 stale files), 0 CDB entries without a shard\n          src/tu1.cpp\n");
