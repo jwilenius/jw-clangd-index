@@ -205,6 +205,20 @@ fn relocate_chooses_partial_donor_that_completes_shards_target_holds() {
 }
 
 #[test]
+fn relocate_chooses_main_worktree_when_kept_shards_make_donors_tie() {
+    let repos = repos_with_complete_and_partial_donor();
+    write_fresh_tu_shards(&repos.worktree, &DONOR_CHOICE_TUS[1..]);
+
+    let run = run_tool(&repos.worktree, &["relocate", "--dry-run", "--keep-existing"]);
+
+    assert_eq!(run.exit_code, SUCCESS_EXIT_CODE, "{}", run.stderr);
+    let main = repos.main.display();
+    assert_contains(&run.stderr, &format!("[INFO ] donor {main}: 0 TUs for clangd to index, the fewest of 2 indexed worktrees\n"));
+    assert_contains(&run.stdout, &format!("donor:    {main} (least reindexing of 2 indexed worktrees, 1 files differ)\n"));
+    assert_contains(&run.stdout, "reindex:  0 TUs predicted (0 stale files), 0 CDB entries without a shard\n");
+}
+
+#[test]
 fn relocate_dry_run_predicts_donor_shard_replaces_fresh_shard_unless_keep_existing() {
     let repos = repos_with_complete_and_partial_donor();
     write_fresh_tu_shards(&repos.worktree, &DONOR_CHOICE_TUS[1..2]);
