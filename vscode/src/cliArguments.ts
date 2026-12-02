@@ -1,6 +1,6 @@
 export interface RelocateRequest {
   readonly targetRoot: string;
-  /** `undefined` lets the CLI pick the closest indexed worktree. */
+  /** `undefined` lets the CLI pick the indexed worktree that leaves the least reindexing. */
   readonly donorRoot: string | undefined;
   readonly isRelocateCdb: boolean;
   /** Keeps shards and a compilation database already in the target, such as shards clangd wrote, instead of replacing them. */

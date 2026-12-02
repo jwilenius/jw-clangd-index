@@ -18,8 +18,8 @@ Typical flow:
 
 1. clangd indexes the main checkout once, as usual.
 2. Run `git worktree add ../feature`, then open `../feature` in VS Code.
-3. The extension sees a linked worktree with less than half as many shards as its best donor.
-   It runs `jw-clangd-index relocate --keep-existing`, which picks as donor the indexed worktree whose `HEAD` differs least, and copies its shards and `compile_commands.json` with paths rewritten.
+3. The extension sees a linked worktree with less than half as many shards as the largest index among its other worktrees.
+   It runs `jw-clangd-index relocate --keep-existing`, which picks as donor the indexed worktree that leaves clangd the fewest TUs to reindex, and copies its shards and `compile_commands.json` with paths rewritten.
    In a Bazel workspace with Hedron's `refresh_compile_commands` target, it runs `bazel run //:refresh_compile_commands` in the folder next, as [Refreshing compile commands](#refreshing-compile-commands) describes.
    It then restarts clangd and shows a status-bar message such as `relocated 4765 shards from main (0 kept, 0 failed); 3 TUs to reindex`.
 4. clangd reindexes only the files that differ.
@@ -58,7 +58,7 @@ Troubleshooting:
   Otherwise it runs `jw-clangd-index relocate --json --keep-existing --to <folder>`, plus `--no-relocate-cdb` when `jwClangdIndex.relocateCdb` is off.
 - The threshold is half, not "any shard", because clangd may start indexing the new worktree before the check runs: its first shards must not cancel the relocation that saves reindexing everything.
   The race remains for a clangd that writes more than half the shards first; then run `Relocate index` by hand.
-  The CLI picks the donor: the indexed worktree whose `HEAD` differs from the folder's in the fewest files.
+  The CLI picks the donor: the indexed worktree that leaves clangd the fewest TUs to reindex in the folder.
 - It passes `--keep-existing`, so shards and a compilation database that are already in the folder, such as shards clangd has written, are kept.
 - After a successful relocation, it runs the refresh command that `jwClangdIndex.refreshCompileCommands` selects in the folder and waits for it to exit.
   A failed relocation runs no refresh.

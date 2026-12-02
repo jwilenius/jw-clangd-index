@@ -69,7 +69,10 @@ jw-clangd-index relocate [--from DONOR_ROOT] [--to TARGET_ROOT] [--map OLD=NEW].
 
 - `--to` defaults to the worktree of the current directory.
 - `--to` and `--from` must be worktree roots: a directory inside a worktree is an error, but one outside any worktree is accepted.
-- `--from` defaults to the indexed worktree of the same repository whose `HEAD` differs from the target's in the fewest files; on a tie the main worktree wins, then the smaller path.
+- `--from` defaults to the indexed worktree of the same repository that leaves clangd the fewest TUs to reindex in the target.
+  A donor with a complete index and a few changed files therefore wins over a donor at the target's commit with a partial index.
+  On a tie the main worktree wins, then the smaller path.
+  [How it works](#how-it-works) describes the score.
 - Paths under the donor root become paths under the target root; `--map` adds further roots, such as an out-of-tree build directory.
 - When the donor root as given (or as `git worktree list` prints it) goes through a symlink, paths under both forms are mapped.
 - The tool warns when no shard path, or no compilation database string, was under a mapped root.
@@ -90,7 +93,7 @@ jw-clangd-index relocate [--from DONOR_ROOT] [--to TARGET_ROOT] [--map OLD=NEW].
 - The summary on stdout lists the donor, the target, the shard counts, the failures, the compilation database action and the TUs clangd is predicted to reindex.
 - `--json` prints the summary as one JSON object instead, with these fields:
   - `is_dry_run`.
-  - `donor_root`, and `donor_changed_files` (`null` with `--from`).
+  - `donor_root`, and `donor_changed_files`: the number of files that differ between the donor's `HEAD` and the target's (`null` with `--from`).
   - `target_root`.
   - `shards`: `relocated`, `kept_existing`, `skipped_deleted`, `skipped_unsupported_version` and `failed`.
   - `cdb`, the compilation database action:
@@ -194,7 +197,7 @@ Each shard is a RIFF file whose chunks refer to a single string table.
 Rewriting the table's path strings (raw paths and `file:` URIs, matched only at path boundaries) therefore relocates every symbol, reference and include-graph entry at once.
 The shard is then renamed after the xxh3 hash of its new path.
 A self-check verifies that some file in each shard hashes to the shard's original name, which proves that this tool hashes paths the same way as the clangd that wrote the shard.
-git supplies the choice of donor and the files deleted in the target, whose shards are skipped.
+git supplies the candidate donors and the files deleted in the target, whose shards are skipped.
 The reindex prediction follows clangd's loader and its `shardIsStale` check and uses no git.
 The main files are the target compilation database's entries (`file` resolved against `directory`), or the shards flagged as translation units when the target has no database.
 A file belongs to the first main file whose include walk reaches it, in the order clangd loads the main files.
@@ -210,6 +213,21 @@ clangd assigns each file to the nearest directory with a compilation database, s
 The prediction then reads the shards of files under `build/` from `build/.cache/clangd/index`.
 It also leaves the main files of `build/` out of the root database's main files, because clangd loads only the main files that a database's own directory governs.
 A readable database entry without a shard is reported separately, as clangd indexes it from scratch.
+
+Without `--from`, that prediction chooses the donor.
+Every other worktree of the repository with shards is a candidate, and a single candidate is the donor without a score.
+For each candidate the tool predicts, without writing anything, what clangd reindexes in the index the target would hold after a relocation from it.
+That index holds the candidate's shards and the shards the target has already, which the candidate's replace unless `--keep-existing` is given.
+The score is the number of reindexed TUs plus the number of main files without a shard, and the lowest score wins.
+It therefore counts both what differs and what the candidate never indexed:
+
+- Files that differ between the two commits, uncommitted changes in the target, and files that changed in the candidate after clangd indexed them all show up as digest mismatches.
+- A TU that the candidate's index lacks counts as a main file without a shard.
+- All candidates are scored against the main files that any candidate's prediction lists.
+  A candidate without a compilation database, whose main files are only the TUs of its own index, is thereby charged for the TUs it lacks.
+- When the target has no database, or the relocation would replace it, each candidate's main files are its own database's entries with paths rewritten.
+
+The score shares the prediction's blind spots: the [Limitations](#limitations) apply, and a shard of an unsupported format version counts as missing.
 
 ## Limitations
 
