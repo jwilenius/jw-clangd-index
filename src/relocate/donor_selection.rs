@@ -33,10 +33,10 @@ pub struct DonorCandidate {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ScoredDonor {
-    pub candidate: DonorCandidate,
+struct ScoredDonor {
+    candidate: DonorCandidate,
     /// TUs clangd is predicted to reindex in the target with the candidate as donor.
-    pub reindexed_tus: usize,
+    reindexed_tus: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,7 +82,7 @@ pub fn find_donor(
 }
 
 /// Fewest reindexed TUs wins; ties go to the main worktree, then to the smallest path.
-pub fn choose_donor(scored_donors: Vec<ScoredDonor>) -> Option<ScoredDonor> {
+fn choose_donor(scored_donors: Vec<ScoredDonor>) -> Option<ScoredDonor> {
     scored_donors.into_iter().min_by(compare_donors)
 }
 
@@ -99,7 +99,7 @@ fn compare_donors(left: &ScoredDonor, right: &ScoredDonor) -> Ordering {
 ///
 /// A candidate whose target index cannot be loaded is left out, with a warning. The candidates are
 /// scored in parallel and returned in their order.
-pub fn score_candidates(
+fn score_candidates(
     candidates: Vec<DonorCandidate>,
     load_target_index: impl Fn(&DonorCandidate) -> Result<TargetIndex> + Sync,
 ) -> Vec<ScoredDonor> {
