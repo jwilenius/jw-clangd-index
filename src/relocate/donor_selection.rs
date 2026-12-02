@@ -1,12 +1,20 @@
-//! Chooses the donor worktree automatically: the indexed worktree closest to the target.
+//! Chooses the donor worktree automatically: the indexed worktree whose index leaves clangd the fewest
+//! TUs to reindex in the target.
+//!
+//! The count comes from the reindex prediction, run on the index the target would hold with each
+//! candidate as donor. It therefore covers both a donor index that lacks shards and one whose shards
+//! are stale for the target's files.
 
 use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
 use super::index_relocation::{INDEX_RELATIVE_DIR, list_shards};
+use super::reindex_prediction::{predict_reindex, without_nested_main_files};
+use super::target_prediction::TargetIndex;
 use crate::git::GitRepo;
 use crate::git::porcelain::WorktreeEntry;
 
@@ -23,9 +31,126 @@ pub struct DonorCandidate {
     pub is_main_worktree: bool,
 }
 
-/// The worktree of `target_root`'s repository that holds a clangd index and whose `HEAD` differs from
-/// `target_head` in the fewest files.
-pub fn find_donor(target_root: &Path, target_head: &str) -> Result<DonorCandidate> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScoredDonor {
+    pub candidate: DonorCandidate,
+    /// TUs clangd is predicted to reindex in the target with the candidate as donor.
+    pub reindexed_tus: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DonorChoice {
+    pub donor: DonorCandidate,
+    /// Indexed worktrees the donor was chosen among, itself included.
+    pub candidate_count: usize,
+}
+
+/// A candidate with the index the target would hold with it as donor.
+struct CandidatePreview {
+    candidate: DonorCandidate,
+    target_index: TargetIndex,
+}
+
+/// The worktree of `target_root`'s repository that holds a clangd index and leaves clangd the fewest TUs
+/// to reindex in the target; `load_target_index` gives the index the target would hold with a candidate
+/// as donor. A single indexed worktree is the donor without a prediction.
+pub fn find_donor(
+    target_root: &Path,
+    target_head: &str,
+    load_target_index: impl Fn(&DonorCandidate) -> Result<TargetIndex>,
+) -> Result<DonorChoice> {
+    let mut candidates = list_candidates(target_root, target_head)?;
+    let candidate_count = candidates.len();
+    if candidates.is_empty() {
+        bail!("no other worktree of {} has a clangd index in {INDEX_RELATIVE_DIR}; pass --from DONOR_ROOT", target_root.display());
+    }
+    let is_only_candidate = candidate_count == 1;
+    if is_only_candidate && let Some(donor) = candidates.pop() {
+        log::info!("donor {}: the only indexed worktree", donor.root.display());
+        return Ok(DonorChoice { donor, candidate_count });
+    }
+    let Some(scored_donor) = choose_donor(score_candidates(candidates, load_target_index)) else {
+        bail!("cannot predict what clangd reindexes with any of the {candidate_count} indexed worktrees as donor; pass --from DONOR_ROOT");
+    };
+    log::info!(
+        "donor {}: {} TUs predicted to reindex, the fewest of {candidate_count} indexed worktrees",
+        scored_donor.candidate.root.display(),
+        scored_donor.reindexed_tus
+    );
+    Ok(DonorChoice { donor: scored_donor.candidate, candidate_count })
+}
+
+/// Fewest reindexed TUs wins; ties go to the main worktree, then to the smallest path.
+pub fn choose_donor(scored_donors: Vec<ScoredDonor>) -> Option<ScoredDonor> {
+    scored_donors.into_iter().min_by(compare_donors)
+}
+
+fn compare_donors(left: &ScoredDonor, right: &ScoredDonor) -> Ordering {
+    left.reindexed_tus
+        .cmp(&right.reindexed_tus)
+        .then_with(|| right.candidate.is_main_worktree.cmp(&left.candidate.is_main_worktree))
+        .then_with(|| left.candidate.root.cmp(&right.candidate.root))
+}
+
+/// Scores every candidate against the same main files: those any candidate would give the target. A
+/// candidate whose own compilation database or index lists only some of the target's TUs is thereby
+/// charged for the others, instead of looking complete.
+///
+/// A candidate whose target index cannot be loaded is left out, with a warning.
+pub fn score_candidates(
+    candidates: Vec<DonorCandidate>,
+    load_target_index: impl Fn(&DonorCandidate) -> Result<TargetIndex>,
+) -> Vec<ScoredDonor> {
+    let previews: Vec<CandidatePreview> =
+        candidates.into_iter().filter_map(|candidate| preview_candidate(candidate, &load_target_index)).collect();
+    let known_main_files: BTreeSet<&Path> =
+        previews.iter().flat_map(|preview| preview.target_index.main_files.iter().map(PathBuf::as_path)).collect();
+    previews.iter().map(|preview| score_candidate(preview, &known_main_files)).collect()
+}
+
+fn preview_candidate(
+    candidate: DonorCandidate,
+    load_target_index: &impl Fn(&DonorCandidate) -> Result<TargetIndex>,
+) -> Option<CandidatePreview> {
+    match load_target_index(&candidate) {
+        Ok(target_index) => Some(CandidatePreview { candidate, target_index }),
+        Err(error) => {
+            log::warn!("skipping donor candidate {}: {error:#}", candidate.root.display());
+            None
+        }
+    }
+}
+
+fn score_candidate(preview: &CandidatePreview, known_main_files: &BTreeSet<&Path>) -> ScoredDonor {
+    let candidate = preview.candidate.clone();
+    let reindexed_tus = count_reindexed_tus(&preview.target_index, known_main_files);
+    log::debug!(
+        "donor candidate {}: {reindexed_tus} TUs predicted to reindex, {} changed files",
+        candidate.root.display(),
+        candidate.changed_files
+    );
+    ScoredDonor { candidate, reindexed_tus }
+}
+
+/// The main files that own a stale file plus those without a shard, when clangd loads the main files
+/// of `target_index` and then the rest of `known_main_files` in path order.
+///
+/// The index's own main files come first and in their own order, so the count equals the relocation's
+/// prediction when no other candidate knows more main files.
+fn count_reindexed_tus(target_index: &TargetIndex, known_main_files: &BTreeSet<&Path>) -> usize {
+    let own_main_files: HashSet<&Path> = target_index.main_files.iter().map(PathBuf::as_path).collect();
+    let other_main_files: Vec<PathBuf> =
+        known_main_files.iter().filter(|file| !own_main_files.contains(*file)).map(|file| file.to_path_buf()).collect();
+    let mut loaded_main_files = target_index.main_files.clone();
+    loaded_main_files.extend(without_nested_main_files(other_main_files, &target_index.nested_dirs));
+
+    let prediction = predict_reindex(&target_index.graph, &loaded_main_files);
+    // A main file without a shard includes nothing the index knows of, so it never owns another stale file.
+    prediction.reindexed_tus.len() + prediction.main_files_without_shard.len()
+}
+
+/// The other live, indexed checkouts of `target_root`'s repository, in `git worktree list` order.
+fn list_candidates(target_root: &Path, target_head: &str) -> Result<Vec<DonorCandidate>> {
     let git = GitRepo::new(target_root);
     let mut candidates = Vec::new();
     for (position, entry) in git.worktrees()?.iter().enumerate() {
@@ -34,22 +159,7 @@ pub fn find_donor(target_root: &Path, target_head: &str) -> Result<DonorCandidat
             candidates.push(candidate);
         }
     }
-    let Some(donor) = choose_donor(candidates) else {
-        bail!("no other worktree of {} has a clangd index in {INDEX_RELATIVE_DIR}; pass --from DONOR_ROOT", target_root.display());
-    };
-    Ok(donor)
-}
-
-/// Fewest changed files wins; ties go to the main worktree, then to the smallest path.
-pub fn choose_donor(candidates: Vec<DonorCandidate>) -> Option<DonorCandidate> {
-    candidates.into_iter().min_by(compare_donors)
-}
-
-fn compare_donors(left: &DonorCandidate, right: &DonorCandidate) -> Ordering {
-    left.changed_files
-        .cmp(&right.changed_files)
-        .then_with(|| right.is_main_worktree.cmp(&left.is_main_worktree))
-        .then_with(|| left.root.cmp(&right.root))
+    Ok(candidates)
 }
 
 /// `None` (with the reason logged) unless the worktree is another live, indexed checkout.
@@ -76,7 +186,6 @@ fn inspect_worktree(
             return None;
         }
     };
-    log::debug!("donor candidate {}: {changed_files} changed files", root.display());
     Some(DonorCandidate { root, listed_root: entry.path.clone(), head: head.clone(), changed_files, is_main_worktree })
 }
 
@@ -87,7 +196,54 @@ fn has_shards(worktree_root: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+
+    use anyhow::Context;
+
     use super::*;
+    use crate::format::digest::digest;
+    use crate::format::shard::SUPPORTED_VERSIONS;
+    use crate::relocate::reindex_prediction::{IncludeGraph, SourceNode};
+
+    const TUS: [&str; 5] = ["tu0.cpp", "tu1.cpp", "tu2.cpp", "tu3.cpp", "tu4.cpp"];
+
+    /// A target directory holding [`TUS`], each with its name as contents.
+    struct TargetTree {
+        temp: tempfile::TempDir,
+    }
+
+    impl TargetTree {
+        fn new() -> TargetTree {
+            let temp = tempfile::tempdir().unwrap();
+            for tu in TUS {
+                fs::write(temp.path().join(tu), tu).unwrap();
+            }
+            TargetTree { temp }
+        }
+
+        fn paths(&self, relative_paths: &[&str]) -> Vec<PathBuf> {
+            relative_paths.iter().map(|relative_path| self.temp.path().join(relative_path)).collect()
+        }
+
+        /// An index with a shard of each of `fresh_tus` whose digest matches the file and of each of
+        /// `stale_tus` whose digest does not, loaded through `main_files`.
+        fn index(&self, fresh_tus: &[&str], stale_tus: &[&str], main_files: &[&str]) -> TargetIndex {
+            let fresh_nodes = fresh_tus.iter().map(|tu| (self.temp.path().join(tu), tu_node(tu.as_bytes())));
+            let stale_nodes = stale_tus.iter().map(|tu| (self.temp.path().join(tu), tu_node(b"contents at the donor's HEAD")));
+            let graph = IncludeGraph { nodes: fresh_nodes.chain(stale_nodes).collect() };
+            TargetIndex { graph, main_files: self.paths(main_files), has_cdb_main_files: true, nested_dirs: Vec::new() }
+        }
+    }
+
+    fn tu_node(indexed_contents: &[u8]) -> SourceNode {
+        SourceNode {
+            is_tu: true,
+            digest: digest(indexed_contents),
+            includes: Vec::new(),
+            format_version: SUPPORTED_VERSIONS[0],
+            clangd_major: None,
+        }
+    }
 
     fn candidate(root: &str, changed_files: usize, is_main_worktree: bool) -> DonorCandidate {
         DonorCandidate {
@@ -99,29 +255,96 @@ mod tests {
         }
     }
 
-    fn chosen_root(candidates: Vec<DonorCandidate>) -> Option<PathBuf> {
-        choose_donor(candidates).map(|donor| donor.root)
+    fn scored_donor(root: &str, reindexed_tus: usize, is_main_worktree: bool) -> ScoredDonor {
+        ScoredDonor { candidate: candidate(root, 0, is_main_worktree), reindexed_tus }
+    }
+
+    fn chosen_root(scored_donors: Vec<ScoredDonor>) -> Option<PathBuf> {
+        choose_donor(scored_donors).map(|donor| donor.candidate.root)
+    }
+
+    /// The `(root, reindexed TUs)` of `candidates` scored with the target index that `indexes` holds for
+    /// each root; a root without one fails to load.
+    fn scores(candidates: Vec<DonorCandidate>, indexes: &HashMap<&str, TargetIndex>) -> Vec<(PathBuf, usize)> {
+        let load_target_index =
+            |candidate: &DonorCandidate| indexes.get(candidate.root.to_str().unwrap()).cloned().context("cannot read the index");
+        let scored_donors = score_candidates(candidates, load_target_index);
+        scored_donors.into_iter().map(|donor| (donor.candidate.root, donor.reindexed_tus)).collect()
     }
 
     #[test]
-    fn chooses_fewest_changed_files() {
-        let candidates = vec![candidate("/x/main", 9, true), candidate("/x/b", 2, false), candidate("/x/a", 5, false)];
+    fn scores_partial_donor_at_target_head_above_complete_donor_with_changed_files() {
+        let tree = TargetTree::new();
+        let complete_index = tree.index(&TUS[..4], &TUS[4..], &TUS);
+        let partial_index = tree.index(&TUS[..1], &[], &TUS);
+        let candidates = vec![candidate("/x/main", 3, true), candidate("/x/partial", 0, false)];
 
-        assert_eq!(chosen_root(candidates), Some(PathBuf::from("/x/b")));
+        let scored_donors = score_candidates(candidates, |candidate| {
+            Ok(if candidate.is_main_worktree { complete_index.clone() } else { partial_index.clone() })
+        });
+        let reindexed_tus: Vec<usize> = scored_donors.iter().map(|donor| donor.reindexed_tus).collect();
+
+        assert_eq!(reindexed_tus, [1, 4]);
+        assert_eq!(choose_donor(scored_donors).map(|donor| donor.candidate.root), Some(PathBuf::from("/x/main")));
+    }
+
+    #[test]
+    fn charges_candidate_for_main_files_that_only_another_candidate_lists() {
+        let tree = TargetTree::new();
+        let indexes =
+            HashMap::from([("/x/main", tree.index(&TUS[..4], &TUS[4..], &TUS)), ("/x/partial", tree.index(&TUS[..1], &[], &TUS[..1]))]);
+        let candidates = vec![candidate("/x/main", 3, true), candidate("/x/partial", 0, false)];
+
+        let scores = scores(candidates, &indexes);
+
+        assert_eq!(scores, [(PathBuf::from("/x/main"), 1), (PathBuf::from("/x/partial"), 4)]);
+    }
+
+    #[test]
+    fn never_charges_candidate_for_main_files_of_its_nested_project() {
+        let tree = TargetTree::new();
+        fs::create_dir(tree.temp.path().join("build")).unwrap();
+        fs::write(tree.temp.path().join("build/gen.cpp"), "generated").unwrap();
+        let nested_index = TargetIndex { nested_dirs: tree.paths(&["build"]), ..tree.index(&TUS, &[], &TUS) };
+        let flat_index = tree.index(&TUS, &[], &["tu0.cpp", "build/gen.cpp"]);
+        let indexes = HashMap::from([("/x/nested", nested_index), ("/x/flat", flat_index)]);
+        let candidates = vec![candidate("/x/nested", 0, false), candidate("/x/flat", 0, false)];
+
+        let scores = scores(candidates, &indexes);
+
+        assert_eq!(scores, [(PathBuf::from("/x/nested"), 0), (PathBuf::from("/x/flat"), 1)]);
+    }
+
+    #[test]
+    fn skips_candidate_whose_target_index_fails_to_load() {
+        let tree = TargetTree::new();
+        let indexes = HashMap::from([("/x/b", tree.index(&TUS, &[], &TUS))]);
+        let candidates = vec![candidate("/x/a", 0, false), candidate("/x/b", 2, false)];
+
+        let scores = scores(candidates, &indexes);
+
+        assert_eq!(scores, [(PathBuf::from("/x/b"), 0)]);
+    }
+
+    #[test]
+    fn chooses_fewest_reindexed_tus() {
+        let scored_donors = vec![scored_donor("/x/main", 9, true), scored_donor("/x/b", 2, false), scored_donor("/x/a", 5, false)];
+
+        assert_eq!(chosen_root(scored_donors), Some(PathBuf::from("/x/b")));
     }
 
     #[test]
     fn prefers_main_worktree_on_tie() {
-        let candidates = vec![candidate("/x/a", 3, false), candidate("/x/main", 3, true)];
+        let scored_donors = vec![scored_donor("/x/a", 3, false), scored_donor("/x/main", 3, true)];
 
-        assert_eq!(chosen_root(candidates), Some(PathBuf::from("/x/main")));
+        assert_eq!(chosen_root(scored_donors), Some(PathBuf::from("/x/main")));
     }
 
     #[test]
     fn prefers_smaller_path_on_tie_between_linked_worktrees() {
-        let candidates = vec![candidate("/x/main", 7, true), candidate("/x/c", 1, false), candidate("/x/b", 1, false)];
+        let scored_donors = vec![scored_donor("/x/main", 7, true), scored_donor("/x/c", 1, false), scored_donor("/x/b", 1, false)];
 
-        assert_eq!(chosen_root(candidates), Some(PathBuf::from("/x/b")));
+        assert_eq!(chosen_root(scored_donors), Some(PathBuf::from("/x/b")));
     }
 
     #[test]

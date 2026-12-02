@@ -11,7 +11,8 @@ use std::process::Command;
 
 use common::{
     ALL_SHARDS, CDB_RELATIVE_PATH, HEADER_SHARD, NO_CACHE_HOME, SAMPLE_ROOT, TU_SHARD, add_worktree, create_committed_repo,
-    create_indexed_repo, fixture_dir, git, git_output, isolate_git_env, read_fixture, v19_fixture_dir, with_version,
+    create_indexed_repo, fixture_dir, git, git_output, isolate_git_env, read_fixture, v19_fixture_dir, with_version, write_cdb_of,
+    write_fresh_tu_shards,
 };
 use jw_clangd_index::format::string_table::TableCompression;
 use jw_clangd_index::hook::HOOK_MARKER;
@@ -35,6 +36,8 @@ const EXTERNAL_HEADER: &str = "/usr/include/c++/13/map";
 /// The directory of the fixture header's own includes (`string`, `vector`).
 const EXTERNAL_HEADER_DIR: &str = "/usr/include/c++/13";
 const USER_INDEX_RELATIVE_DIR: &str = "clangd/index";
+/// The TUs of the repositories that the donor choice tests index.
+const DONOR_CHOICE_TUS: [&str; 3] = ["src/tu0.cpp", "src/tu1.cpp", "src/tu2.cpp"];
 
 struct ToolRun {
     exit_code: i32,
@@ -109,7 +112,7 @@ fn relocate_chooses_donor_skips_deleted_file_and_relocates_cdb() {
     let run = run_tool(&repos.worktree, &["relocate"]);
 
     assert_eq!(run.exit_code, SUCCESS_EXIT_CODE, "{}", run.stderr);
-    assert_contains(&run.stdout, &format!("donor:    {} (closest worktree, 0 files differ)", repos.main.display()));
+    assert_contains(&run.stdout, &format!("donor:    {} (the only indexed worktree, 0 files differ)", repos.main.display()));
     assert_contains(&run.stdout, "2 relocated, 0 kept existing, 1 of deleted files skipped");
     // The stale count includes the system headers the fixture lacks shards for, which vary by machine.
     assert_contains(&run.stdout, "reindex:  1 TUs predicted (");
@@ -120,6 +123,58 @@ fn relocate_chooses_donor_skips_deleted_file_and_relocates_cdb() {
     let cdb = fs::read_to_string(repos.worktree.join(CDB_RELATIVE_PATH)).unwrap();
     assert_contains(&cdb, &format!("{}/src/tu0.cpp", repos.worktree.display()));
     assert!(!cdb.contains(repos.main.to_str().unwrap()), "{cdb}");
+}
+
+/// A main worktree with a complete index of [`DONOR_CHOICE_TUS`], a linked worktree `partial` one commit
+/// ahead, which changes `src/tu1.cpp` and has a shard of `src/tu0.cpp` only, and the unindexed target
+/// `repos.worktree` at that commit.
+fn repos_with_complete_and_partial_donor() -> Repos {
+    let repos = empty_repos();
+    create_committed_repo(&repos.main);
+    for relative_path in &DONOR_CHOICE_TUS[1..] {
+        fs::write(repos.main.join(relative_path), format!("// {relative_path}\n")).unwrap();
+    }
+    git(&repos.main, &["add", "."]);
+    git(&repos.main, &["commit", "--quiet", "--message=Add TUs"]);
+    write_cdb_of(&repos.main, &DONOR_CHOICE_TUS);
+    write_fresh_tu_shards(&repos.main, &DONOR_CHOICE_TUS);
+
+    let partial = repos.base.join("partial");
+    add_worktree(&repos.main, &partial);
+    fs::write(partial.join("src/tu1.cpp"), "// changed\n").unwrap();
+    git(&partial, &["commit", "--quiet", "--all", "--message=Change a TU"]);
+    write_cdb_of(&partial, &DONOR_CHOICE_TUS);
+    write_fresh_tu_shards(&partial, &DONOR_CHOICE_TUS[..1]);
+
+    git(&repos.main, &["worktree", "add", "--quiet", "--detach", repos.worktree.to_str().unwrap(), "partial"]);
+    repos
+}
+
+#[test]
+fn relocate_chooses_complete_donor_over_partial_donor_at_target_head() {
+    let repos = repos_with_complete_and_partial_donor();
+
+    let run = run_tool(&repos.worktree, &["relocate"]);
+
+    assert_eq!(run.exit_code, SUCCESS_EXIT_CODE, "{}", run.stderr);
+    let main = repos.main.display();
+    assert_contains(&run.stderr, &format!("[INFO ] donor {main}: 1 TUs predicted to reindex, the fewest of 2 indexed worktrees\n"));
+    assert_contains(&run.stdout, &format!("donor:    {main} (least reindexing of 2 indexed worktrees, 1 files differ)\n"));
+    assert_contains(&run.stdout, "shards:   3 relocated,");
+    assert_contains(&run.stdout, "reindex:  1 TUs predicted (1 stale files), 0 CDB entries without a shard\n          src/tu1.cpp\n");
+}
+
+#[test]
+fn relocate_from_given_donor_bypasses_donor_choice() {
+    let repos = repos_with_complete_and_partial_donor();
+    let partial = repos.base.join("partial");
+
+    let run = run_tool(&repos.worktree, &["relocate", "--from", partial.to_str().unwrap()]);
+
+    assert_eq!(run.exit_code, SUCCESS_EXIT_CODE, "{}", run.stderr);
+    assert_contains(&run.stdout, &format!("donor:    {}\n", partial.display()));
+    assert_contains(&run.stdout, "reindex:  0 TUs predicted (0 stale files), 2 CDB entries without a shard\n");
+    assert!(!run.stderr.contains("[INFO ] donor"), "{}", run.stderr);
 }
 
 #[test]

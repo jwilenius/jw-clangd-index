@@ -38,6 +38,19 @@ pub struct TargetPrediction {
     pub has_cdb_main_files: bool,
 }
 
+/// What clangd loads in the target: the index the target holds, or would hold after a dry run, and the
+/// main files whose include graphs it walks.
+#[derive(Clone, Debug)]
+pub struct TargetIndex {
+    pub graph: IncludeGraph,
+    /// In the order clangd loads them, without those under `nested_dirs`.
+    pub main_files: Vec<PathBuf>,
+    /// False when no usable compilation database lists the main files, so they are the TUs of `graph`.
+    pub has_cdb_main_files: bool,
+    /// The directories under the target root that clangd treats as projects of their own.
+    pub nested_dirs: Vec<PathBuf>,
+}
+
 /// A compilation database listing the target's main files, and the mapping its paths still need
 /// (`None` when they are the target's already).
 struct MainFileSource<'a> {
@@ -52,6 +65,11 @@ struct MainFiles {
 }
 
 pub fn predict_target_reindex(request: &TargetPredictionRequest) -> Result<TargetPrediction> {
+    let index = load_target_index(request)?;
+    Ok(TargetPrediction { reindex: predict_reindex(&index.graph, &index.main_files), has_cdb_main_files: index.has_cdb_main_files })
+}
+
+pub fn load_target_index(request: &TargetPredictionRequest) -> Result<TargetIndex> {
     let nested_dirs = nested_project_dirs(request.target_root, target_cdb_path(request.cdb, request.target_root).as_deref());
     let mut graph = load_target_graph(request)?;
     for nested_dir in &nested_dirs {
@@ -63,7 +81,7 @@ pub fn predict_target_reindex(request: &TargetPredictionRequest) -> Result<Targe
     }
     let main_files = load_main_files(find_main_file_source(request), &graph);
     let governed_main_files = without_nested_main_files(main_files.paths, &nested_dirs);
-    Ok(TargetPrediction { reindex: predict_reindex(&graph, &governed_main_files), has_cdb_main_files: main_files.is_from_cdb })
+    Ok(TargetIndex { graph, main_files: governed_main_files, has_cdb_main_files: main_files.is_from_cdb, nested_dirs })
 }
 
 /// The main files of `source`, or the TUs of `graph` when there is no usable compilation database.

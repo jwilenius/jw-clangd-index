@@ -52,7 +52,7 @@ enum Command {
 
 #[derive(Debug, Args)]
 struct RelocateArgs {
-    /// Donor worktree root [default: the indexed worktree closest to the target's HEAD].
+    /// Donor worktree root [default: the indexed worktree that leaves clangd the fewest TUs to reindex].
     #[arg(long = "from", value_name = "DONOR_ROOT")]
     donor_root: Option<PathBuf>,
     /// Target worktree root [default: the worktree of the current directory].

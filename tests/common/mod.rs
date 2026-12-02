@@ -4,18 +4,24 @@
 //! Each test binary uses only some of these helpers.
 #![allow(dead_code)]
 
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use jw_clangd_index::format::riff::{parse_riff, write_riff};
-use jw_clangd_index::format::shard::META_CHUNK;
-use jw_clangd_index::format::string_table::TableCompression;
+use jw_clangd_index::format::bytes::write_var;
+use jw_clangd_index::format::digest::digest;
+use jw_clangd_index::format::riff::{Chunk, RiffFile, parse_riff, write_riff};
+use jw_clangd_index::format::shard::{META_CHUNK, SOURCE_FLAG_IS_TU, SOURCES_CHUNK, STRINGS_CHUNK, SUPPORTED_VERSIONS};
+use jw_clangd_index::format::string_table::{StringTable, TableCompression, encode_string_table};
+use jw_clangd_index::format::uri::path_to_file_uri;
 use jw_clangd_index::git::REPOSITORY_ENV_VARS;
 use jw_clangd_index::relocate::index_relocation::{INDEX_RELATIVE_DIR, IndexRelocationRequest, relocate_index};
 use jw_clangd_index::relocate::path_map::{PathMap, RootMapping};
+use jw_clangd_index::relocate::shard_relocation::shard_file_name;
 
 /// Project root of the project fixtures.
 ///
@@ -85,6 +91,8 @@ pub const GIT_ENV: [(&str, &str); 9] = [
 /// Source files of the fixture TU's include graph, relative to the project root.
 pub const SAMPLE_SOURCES: [&str; 5] = ["src/tu0.cpp", "include/lib/h0.h", "include/lib/h1.h", "include/lib/h2.h", "include/lib/h3.h"];
 pub const CDB_RELATIVE_PATH: &str = "build/compile_commands.json";
+/// The RIFF form type of a clangd index shard.
+const INDEX_FILE_TYPE: [u8; 4] = *b"CdIx";
 
 /// `command` in [`GIT_ENV`], without the variables that would point git at another repository, such as
 /// those git sets while running a hook of the repository under test.
@@ -136,14 +144,51 @@ pub fn add_worktree(repo: &Path, path: &Path) {
 }
 
 fn write_cdb(root: &Path) {
+    write_cdb_of(root, &["src/tu0.cpp"]);
+}
+
+/// Writes a compilation database of the TUs `relative_paths` into `root`'s build directory.
+pub fn write_cdb_of(root: &Path, relative_paths: &[&str]) {
     let root = root.to_str().unwrap();
-    let cdb = format!(
-        "[{{\"directory\": \"{root}/build\", \"file\": \"{root}/src/tu0.cpp\", \
-         \"arguments\": [\"c++\", \"-I{root}/include\", \"-c\", \"{root}/src/tu0.cpp\"]}}]\n"
-    );
+    let entries: Vec<String> = relative_paths
+        .iter()
+        .map(|relative_path| {
+            format!(
+                "{{\"directory\": \"{root}/build\", \"file\": \"{root}/{relative_path}\", \
+                 \"arguments\": [\"c++\", \"-I{root}/include\", \"-c\", \"{root}/{relative_path}\"]}}"
+            )
+        })
+        .collect();
     let path = Path::new(root).join(CDB_RELATIVE_PATH);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(path, cdb).unwrap();
+    fs::write(path, format!("[{}]\n", entries.join(", "))).unwrap();
+}
+
+/// Writes into `root`'s clangd index a shard of each TU of `relative_paths` that includes nothing and
+/// records the file's current contents, so clangd reindexes the TU only once the file changes.
+pub fn write_fresh_tu_shards(root: &Path, relative_paths: &[&str]) {
+    let index_dir = root.join(INDEX_RELATIVE_DIR);
+    fs::create_dir_all(&index_dir).unwrap();
+    for relative_path in relative_paths {
+        let source_path = root.join(relative_path);
+        let shard_name = shard_file_name(source_path.as_os_str().as_bytes());
+        fs::write(index_dir.join(shard_name), encode_fresh_tu_shard(&source_path)).unwrap();
+    }
+}
+
+fn encode_fresh_tu_shard(source_path: &Path) -> Vec<u8> {
+    let uri = path_to_file_uri(source_path.as_os_str().as_bytes());
+    let strings = encode_string_table(&StringTable { strings: vec![uri] }, TableCompression::None).unwrap();
+    let mut source_node = vec![SOURCE_FLAG_IS_TU];
+    write_var(&mut source_node, 0);
+    source_node.extend(digest(&fs::read(source_path).unwrap()));
+    write_var(&mut source_node, 0);
+    let chunks = vec![
+        Chunk { id: *META_CHUNK, data: Cow::Owned(SUPPORTED_VERSIONS[0].to_le_bytes().to_vec()) },
+        Chunk { id: *STRINGS_CHUNK, data: Cow::Owned(strings) },
+        Chunk { id: *SOURCES_CHUNK, data: Cow::Owned(source_node) },
+    ];
+    write_riff(&RiffFile { file_type: INDEX_FILE_TYPE, chunks })
 }
 
 fn write_index(root: &Path) {

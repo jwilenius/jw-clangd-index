@@ -110,7 +110,7 @@ pub fn hook_script(binary: &str, relocate_flags: HookRelocateFlags) -> String {
 fn hook_body(binary: &str, relocate_flags: HookRelocateFlags) -> String {
     let null_ids: Vec<String> = OBJECT_ID_LENGTHS.iter().map(|&length| "0".repeat(length)).collect();
     format!(
-        "# Relocates the clangd index of the closest worktree into a newly created linked worktree.\n\
+        "# Relocates the clangd index of another worktree into a newly created linked worktree.\n\
          case \"$1\" in\n\
          {}) ;;\n\
          *) exit 0 ;;\n\

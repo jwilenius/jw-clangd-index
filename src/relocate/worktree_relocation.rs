@@ -1,5 +1,6 @@
 //! The `relocate` command: relocates the index of a donor worktree into a target worktree, using git
-//! to choose the donor and skip deleted files, and file digests to predict what clangd reindexes.
+//! to list the donor candidates and skip deleted files, and file digests to predict what clangd
+//! reindexes, which also decides the donor.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -12,10 +13,10 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use super::cdb_relocation::{CdbOutcome, CdbRelocationRequest, LinkSkipReason, find_cdb, relocate_cdb};
-use super::donor_selection::find_donor;
+use super::donor_selection::{DonorCandidate, find_donor};
 use super::index_relocation::{INDEX_RELATIVE_DIR, IndexRelocationReport, IndexRelocationRequest, relocate_index};
 use super::path_map::{PathMap, RootMapping};
-use super::target_prediction::{TargetPrediction, TargetPredictionRequest, predict_target_reindex};
+use super::target_prediction::{TargetIndex, TargetPrediction, TargetPredictionRequest, load_target_index, predict_target_reindex};
 use crate::format::string_table::TableCompression;
 use crate::git::GitRepo;
 use crate::git::worktree_changes::find_deleted_files;
@@ -44,7 +45,12 @@ pub struct WorktreeRelocationRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DonorSelection {
     Explicit,
-    Automatic { changed_files: usize },
+    /// Chosen among `candidate_count` indexed worktrees; `changed_files` differ between its and the
+    /// target's `HEAD`.
+    Automatic {
+        changed_files: usize,
+        candidate_count: usize,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -150,8 +156,8 @@ struct ResolvedDonor {
 pub fn relocate_worktree(request: &WorktreeRelocationRequest) -> Result<WorktreeRelocationReport> {
     let started = Instant::now();
     let target_root = resolve_target_root(request.target_root.as_deref())?;
-    let donor = resolve_donor(request.donor_root.as_deref(), &target_root)?;
-    let path_map = build_path_map(&donor, &target_root, &request.extra_mappings)?;
+    let donor = resolve_donor(request, &target_root)?;
+    let path_map = build_path_map(&donor.root, &donor.given_root, &target_root, &request.extra_mappings)?;
     let deleted_files = load_deleted_files(donor.head.as_deref(), &target_root);
 
     let index = relocate_index(&IndexRelocationRequest {
@@ -200,12 +206,9 @@ fn resolve_target_root(explicit_root: Option<&Path>) -> Result<PathBuf> {
     Ok(root)
 }
 
-fn resolve_donor(explicit_root: Option<&Path>, target_root: &Path) -> Result<ResolvedDonor> {
-    let Some(explicit_root) = explicit_root else {
-        let target_head = GitRepo::new(target_root).head().context("reading the target's HEAD")?;
-        let donor = find_donor(target_root, &target_head)?;
-        let selection = DonorSelection::Automatic { changed_files: donor.changed_files };
-        return Ok(ResolvedDonor { root: donor.root, given_root: donor.listed_root, head: Some(donor.head), selection });
+fn resolve_donor(request: &WorktreeRelocationRequest, target_root: &Path) -> Result<ResolvedDonor> {
+    let Some(explicit_root) = request.donor_root.as_deref() else {
+        return choose_donor_worktree(request, target_root);
     };
     let root = fs::canonicalize(explicit_root).with_context(|| format!("donor root {}", explicit_root.display()))?;
     ensure_worktree_root(&root, "--from")?;
@@ -219,6 +222,32 @@ fn resolve_donor(explicit_root: Option<&Path>, target_root: &Path) -> Result<Res
         }
     };
     Ok(ResolvedDonor { root, given_root, head, selection: DonorSelection::Explicit })
+}
+
+fn choose_donor_worktree(request: &WorktreeRelocationRequest, target_root: &Path) -> Result<ResolvedDonor> {
+    let target_head = GitRepo::new(target_root).head().context("reading the target's HEAD")?;
+    let choice = find_donor(target_root, &target_head, |candidate| preview_target_index(request, candidate, target_root))?;
+    let donor = choice.donor;
+    let selection = DonorSelection::Automatic { changed_files: donor.changed_files, candidate_count: choice.candidate_count };
+    Ok(ResolvedDonor { root: donor.root, given_root: donor.listed_root, head: Some(donor.head), selection })
+}
+
+/// The index the target would hold with `candidate` as donor, as a dry run of the relocation predicts
+/// from it. Nothing is written, and what the relocation itself warns about is left to it.
+fn preview_target_index(request: &WorktreeRelocationRequest, candidate: &DonorCandidate, target_root: &Path) -> Result<TargetIndex> {
+    let path_map = build_path_map(&candidate.root, &candidate.listed_root, target_root, &request.extra_mappings)?;
+    let deleted_files = read_deleted_files(&candidate.head, target_root).unwrap_or_default();
+    let is_dry_run = true;
+    let cdb = resolve_cdb(request, &candidate.root, target_root, &path_map, is_dry_run);
+    load_target_index(&TargetPredictionRequest {
+        donor_root: &candidate.root,
+        target_root,
+        path_map: &path_map,
+        cdb: &cdb,
+        deleted_files: &deleted_files,
+        is_dry_run,
+        user_index_dir: request.user_index_dir.as_deref(),
+    })
 }
 
 /// A directory inside a worktree is refused, since only shards under it would be relocated, to the
@@ -236,11 +265,11 @@ fn ensure_worktree_root(root: &Path, option: &str) -> Result<()> {
 
 /// Donor root → target root first, so an equal `--map` root cannot override it; the donor root as
 /// given too when it differs from the canonical one.
-fn build_path_map(donor: &ResolvedDonor, target_root: &Path, extra_mappings: &[RootMapping]) -> Result<PathMap> {
+fn build_path_map(donor_root: &Path, given_donor_root: &Path, target_root: &Path, extra_mappings: &[RootMapping]) -> Result<PathMap> {
     let new_root = target_root.as_os_str().as_bytes().to_vec();
-    let mut mappings = vec![RootMapping { old_root: donor.root.as_os_str().as_bytes().to_vec(), new_root: new_root.clone() }];
-    if donor.given_root != donor.root {
-        mappings.push(RootMapping { old_root: donor.given_root.as_os_str().as_bytes().to_vec(), new_root });
+    let mut mappings = vec![RootMapping { old_root: donor_root.as_os_str().as_bytes().to_vec(), new_root: new_root.clone() }];
+    if given_donor_root != donor_root {
+        mappings.push(RootMapping { old_root: given_donor_root.as_os_str().as_bytes().to_vec(), new_root });
     }
     mappings.extend(extra_mappings.iter().cloned());
     PathMap::new(&mappings)
@@ -292,33 +321,37 @@ fn warn_unmapped_index(index: &IndexRelocationReport, donor_root: &Path) {
     }
 }
 
-/// A failure is reported instead of returned, since the shards are written by then.
 fn place_cdb(request: &WorktreeRelocationRequest, donor_root: &Path, target_root: &Path, path_map: &PathMap) -> CdbOutcome {
-    if request.is_relocate_cdb {
-        let outcome = relocate_cdb(&CdbRelocationRequest {
-            donor_root,
-            target_root,
-            path_map,
-            is_overwrite: request.is_overwrite,
-            is_dry_run: request.is_dry_run,
-        })
-        .unwrap_or_else(|error| CdbOutcome::Failed { reason: format!("{error:#}") });
-        warn_about_cdb(&outcome, target_root);
-        return outcome;
+    let outcome = resolve_cdb(request, donor_root, target_root, path_map, request.is_dry_run);
+    warn_about_cdb(&outcome, target_root);
+    outcome
+}
+
+/// What the relocation does with the compilation database, or would do when `is_dry_run`. A failure
+/// is reported instead of returned, since the shards are written by then.
+fn resolve_cdb(
+    request: &WorktreeRelocationRequest,
+    donor_root: &Path,
+    target_root: &Path,
+    path_map: &PathMap,
+    is_dry_run: bool,
+) -> CdbOutcome {
+    if !request.is_relocate_cdb {
+        return CdbOutcome::NotRequested { is_target_cdb_present: find_cdb(target_root).is_some() };
     }
-    let is_target_cdb_present = find_cdb(target_root).is_some();
-    if !is_target_cdb_present {
-        log::warn!(
-            "{} has no compile_commands.json or build/compile_commands.json, so clangd will not use the relocated index \
-             until one exists; drop --no-relocate-cdb to copy the donor's",
-            target_root.display()
-        );
-    }
-    CdbOutcome::NotRequested { is_target_cdb_present }
+    relocate_cdb(&CdbRelocationRequest { donor_root, target_root, path_map, is_overwrite: request.is_overwrite, is_dry_run })
+        .unwrap_or_else(|error| CdbOutcome::Failed { reason: format!("{error:#}") })
 }
 
 fn warn_about_cdb(outcome: &CdbOutcome, target_root: &Path) {
     match outcome {
+        CdbOutcome::NotRequested { is_target_cdb_present: false } => {
+            log::warn!(
+                "{} has no compile_commands.json or build/compile_commands.json, so clangd will not use the relocated index \
+                 until one exists; drop --no-relocate-cdb to copy the donor's",
+                target_root.display()
+            )
+        }
         CdbOutcome::DonorCdbMissing => {
             log::warn!("the donor has no compile_commands.json to relocate; clangd will not use the index until the target has one")
         }
@@ -336,7 +369,7 @@ fn warn_about_cdb(outcome: &CdbOutcome, target_root: &Path) {
         CdbOutcome::KeptTracked(path) => {
             log::warn!("git tracks {}, so the relocated compile_commands.json does not replace it", path.display())
         }
-        CdbOutcome::NotRequested { .. } | CdbOutcome::KeptExisting(_) | CdbOutcome::Written(_) => {}
+        CdbOutcome::NotRequested { is_target_cdb_present: true } | CdbOutcome::KeptExisting(_) | CdbOutcome::Written(_) => {}
     }
 }
 
@@ -355,7 +388,7 @@ impl WorktreeRelocationReport {
     pub fn summary(&self) -> RelocationSummary<'_> {
         let donor_changed_files = match self.donor_selection {
             DonorSelection::Explicit => None,
-            DonorSelection::Automatic { changed_files } => Some(changed_files),
+            DonorSelection::Automatic { changed_files, .. } => Some(changed_files),
         };
         RelocationSummary {
             is_dry_run: self.is_dry_run,
@@ -426,7 +459,12 @@ impl fmt::Display for WorktreeRelocationReport {
 fn describe_selection(selection: DonorSelection) -> String {
     match selection {
         DonorSelection::Explicit => String::new(),
-        DonorSelection::Automatic { changed_files } => format!(" (closest worktree, {changed_files} files differ)"),
+        DonorSelection::Automatic { changed_files, candidate_count: 1 } => {
+            format!(" (the only indexed worktree, {changed_files} files differ)")
+        }
+        DonorSelection::Automatic { changed_files, candidate_count } => {
+            format!(" (least reindexing of {candidate_count} indexed worktrees, {changed_files} files differ)")
+        }
     }
 }
 
