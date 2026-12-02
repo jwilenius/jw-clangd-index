@@ -24,11 +24,13 @@ Typical flow:
    It then restarts clangd and shows a status-bar message such as `relocated 4765 shards from main (0 kept, 0 failed); 3 TUs to reindex`.
 4. clangd reindexes only the files that differ.
 
-It does nothing for:
+It relocates nothing into:
 
 - the main worktree, a folder that is not a worktree root, or a folder outside git;
 - a repository with no indexed worktree yet, which it only logs;
 - a folder that is already indexed.
+
+In the last two cases, a linked worktree of a Bazel workspace where Bazel never ran still gets a [refresh](#worktrees-that-open-without-a-relocation).
 
 To relocate by hand, see [Commands](#commands):
 
@@ -51,7 +53,8 @@ Troubleshooting:
   The main worktree, folders inside a worktree and folders outside git are left alone after that single `git rev-parse` call.
 - It counts the `*.idx` shards in `<folder>/.cache/clangd/index` and in each other worktree's index.
   When no other worktree has shards, it only logs, so repositories that clangd never indexed stay quiet.
-  When the folder already holds at least half as many shards as the largest other index, it logs that the folder is indexed and stops.
+  When the folder already holds at least half as many shards as the largest other index, it logs that the folder is indexed and does not relocate.
+  In both cases it may run a refresh instead, as [Worktrees that open without a relocation](#worktrees-that-open-without-a-relocation) describes.
   Otherwise it runs `jw-clangd-index relocate --json --keep-existing --to <folder>`, plus `--no-relocate-cdb` when `jwClangdIndex.relocateCdb` is off.
 - The threshold is half, not "any shard", because clangd may start indexing the new worktree before the check runs: its first shards must not cancel the relocation that saves reindexing everything.
   The race remains for a clangd that writes more than half the shards first; then run `Relocate index` by hand.
@@ -95,8 +98,6 @@ Cancel sends SIGINT to the command's process group, as Ctrl+C in a terminal does
 SIGKILL then stops whatever is left in the group, once the shell exits or 5 seconds after the SIGINT, whichever comes first.
 A refresh that fails or is cancelled shows a warning, or an error for a relocate command, with the exit code and a button that opens the output channel.
 Other workspace folders wait in the queue until the refresh ends.
-A worktree that the [git hook](#commands) already relocated into counts as indexed, so the extension neither relocates into it nor refreshes it.
-Run `Relocate index` in that worktree, or run the refresh command in a terminal.
 
 Generated headers that the compile commands include may still be missing after the refresh.
 Hedron's README says that generated files work, "though you may have to run a build for the generated file to exist".
@@ -107,6 +108,36 @@ VS Code ignores the setting in workspace and folder settings, so a repository's 
 The extension runs the refresh only in a trusted workspace, and it is disabled in untrusted workspaces anyway.
 The automatic command line is fixed, but the repository defines the target it runs, so a refresh in a trusted workspace runs that repository's code.
 To disable the refresh, add `"jwClangdIndex.refreshCompileCommands": ""` to your user settings.
+
+### Worktrees that open without a relocation
+
+The extension also refreshes a linked worktree that opens without an automatic relocation, such as one that the [git hook](#commands) already relocated into.
+Such a worktree counts as indexed, so no relocation runs for it.
+Without this refresh, Bazel navigation fails there until you run the refresh by hand.
+When the folder opens, the extension runs the refresh once and then restarts clangd, if all of these hold:
+
+- `jwClangdIndex.autoRelocate` is on, and the folder is the root of a linked worktree, as for an automatic relocation.
+- The automatic relocation does not run, because the folder is already indexed or no other worktree has an index.
+  If the automatic relocation runs, it refreshes the worktree itself.
+- No relocate command into the folder is running, because that command refreshes the worktree too.
+- The root has `MODULE.bazel`, `WORKSPACE` or `WORKSPACE.bazel`, even when `jwClangdIndex.refreshCompileCommands` sets a command line.
+- The root has no `bazel-out` entry.
+  Bazel creates `bazel-out` as a symlink into its output base on the first build or run in a workspace, so a missing `bazel-out` means Bazel never ran in the worktree.
+  A dangling `bazel-out` symlink counts as present, because it means Bazel ran there and its output base was removed since.
+- `jwClangdIndex.refreshCompileCommands` selects a command, as described above, and the workspace is trusted.
+- The extension has not recorded an earlier refresh of the worktree.
+
+This refresh uses the same progress notification, Cancel button, output channel, failure and cancel warnings, and single clangd restart as the refresh after a relocation.
+The extension logs why it skips the refresh in the `jw-clangd-index` output channel.
+
+The record of earlier refreshes exists because Bazel never creates `bazel-out` when a `.bazelrc` sets `--symlink_prefix` or `--experimental_convenience_symlinks=ignore`, and the extension would then refresh on every open.
+When a refresh ends without a cancel, successfully or not, and `bazel-out` is still missing, the extension records the worktree's absolute path in its global state.
+The extension skips a recorded worktree on later opens, in any workspace.
+It records no cancelled refresh, so the next open runs the refresh again.
+It records no refresh that created `bazel-out`, because `bazel-out` already stops a rerun, and a new worktree created later at the same path then gets its own refresh.
+The record keeps the 100 most recently recorded paths.
+To refresh a worktree again, run `Relocate index` in it, which refreshes after relocating, or run the refresh command in a terminal.
+With `--symlink_prefix`, a new worktree created at a recorded path gets no automatic refresh, so refresh it in one of these two ways.
 
 ## Remote development
 
@@ -145,12 +176,12 @@ The relocate commands do not pass `--keep-existing`, so they replace the folder'
 
 ## Settings
 
-| Setting                                | Default | Meaning                                                                                                                                                                                                  |
-| -------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `jwClangdIndex.path`                   | `""`    | Path of the binary; empty uses the bundled `bin/<platform>-<arch>/jw-clangd-index`, else `jw-clangd-index` on `PATH`.                                                                                    |
-| `jwClangdIndex.autoRelocate`           | `true`  | Relocate automatically when a linked worktree opens without an index.                                                                                                                                    |
-| `jwClangdIndex.relocateCdb`            | `true`  | Relocate the compilation database; off passes `--no-relocate-cdb`. clangd ignores the index without one.                                                                                                 |
-| `jwClangdIndex.refreshCompileCommands` | `null`  | Shell command line run in the worktree root after a relocation. Unset detects a Bazel refresh target, and an empty string runs nothing. See [Refreshing compile commands](#refreshing-compile-commands). |
+| Setting                                | Default | Meaning                                                                                                                                                                                                                                               |
+| -------------------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `jwClangdIndex.path`                   | `""`    | Path of the binary; empty uses the bundled `bin/<platform>-<arch>/jw-clangd-index`, else `jw-clangd-index` on `PATH`.                                                                                                                                 |
+| `jwClangdIndex.autoRelocate`           | `true`  | Relocate automatically when a linked worktree opens without an index. It also enables the [refresh of a worktree that opens without a relocation](#worktrees-that-open-without-a-relocation).                                                         |
+| `jwClangdIndex.relocateCdb`            | `true`  | Relocate the compilation database; off passes `--no-relocate-cdb`. clangd ignores the index without one.                                                                                                                                              |
+| `jwClangdIndex.refreshCompileCommands` | `null`  | Shell command line run in the worktree root after a relocation, or when a linked worktree opens without one. Unset detects a Bazel refresh target, and an empty string runs nothing. See [Refreshing compile commands](#refreshing-compile-commands). |
 
 ## Development
 
