@@ -121,6 +121,7 @@ fn choose_donor(
          whose HEAD differs from the target's in the fewest files",
         describe_failures(&scores.failures)
     );
+    // Every one of the two or more candidates failed to score, so the list is not empty.
     let donor = choose_fewest_changed_files(candidates)?;
     log::info!("donor {}: {} files differ, the fewest of {candidate_count} indexed worktrees", donor.root.display(), donor.changed_files);
     Some(DonorChoice { donor, candidate_count, basis: DonorChoiceBasis::FewestChangedFiles })
