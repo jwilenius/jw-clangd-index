@@ -72,7 +72,8 @@ jw-clangd-index relocate [--from DONOR_ROOT] [--to TARGET_ROOT] [--map OLD=NEW].
 - `--from` defaults to the indexed worktree of the same repository that leaves clangd the fewest TUs to reindex in the target.
   A donor with a complete index and a few changed files therefore wins over a donor at the target's commit with a partial index.
   On a tie the main worktree wins, then the smaller path.
-  [How it works](#how-it-works) describes the score.
+  When no candidate can be scored, the tool warns and chooses the candidate whose `HEAD` differs from the target's in the fewest files.
+  [How it works](#how-it-works) describes the score and this fallback.
 - Paths under the donor root become paths under the target root; `--map` adds further roots, such as an out-of-tree build directory.
 - When the donor root as given (or as `git worktree list` prints it) goes through a symlink, paths under both forms are mapped.
 - The tool warns when no shard path, or no compilation database string, was under a mapped root.
@@ -82,6 +83,7 @@ jw-clangd-index relocate [--from DONOR_ROOT] [--to TARGET_ROOT] [--map OLD=NEW].
 - Shards that already exist in the target are replaced; `--keep-existing` keeps them.
 - Unless `--no-relocate-cdb` is given, it also copies the donor's `compile_commands.json` (or `build/compile_commands.json`) with paths rewritten.
   An existing readable target database is replaced, or kept with `--keep-existing`.
+  When the donor has no database, the tool warns only if the target has no readable one either, because clangd then ignores the index.
 - When the target's database path is a symlink, such as a tracked one into the build directory, the database is written where it points (creating the directory), so the symlink stays.
 - The database is not written through a symlink that leads to the donor's database, into a donor nested in the target (such as under `.claude/worktrees`), or outside the target.
   The summary reports it as skipped, with the reason.
@@ -230,6 +232,11 @@ It therefore counts both what differs and what the candidate never indexed:
 - When the target has no database, or the relocation would replace it, each candidate's main files are its own database's entries with paths rewritten.
 
 The score shares the prediction's blind spots: the [Limitations](#limitations) apply, and a shard of an unsupported format version counts as missing.
+
+A candidate whose prediction fails, such as when its index directory is unreadable, is skipped with a warning.
+When the prediction fails for every candidate, such as when the target's index directory is unreadable, the tool warns with each candidate's error and falls back to the number of files that `git diff --name-only` lists between the candidate's `HEAD` and the target's.
+The fewest files wins, with the same tie-break as the score.
+The summary then describes the donor as `fewest changed files` instead of `least reindexing`.
 
 ## Limitations
 
