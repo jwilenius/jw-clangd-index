@@ -13,7 +13,7 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 
 use super::cdb_relocation::{CdbOutcome, CdbRelocationRequest, LinkSkipReason, find_cdb, relocate_cdb};
-use super::donor_selection::{DonorCandidate, find_donor};
+use super::donor_selection::{DonorCandidate, DonorChoiceBasis, find_donor};
 use super::index_relocation::{INDEX_RELATIVE_DIR, IndexRelocationReport, IndexRelocationRequest, relocate_index};
 use super::path_map::{PathMap, RootMapping};
 use super::target_prediction::{TargetIndex, TargetPrediction, TargetPredictionRequest, load_target_index, predict_target_reindex};
@@ -45,11 +45,12 @@ pub struct WorktreeRelocationRequest {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DonorSelection {
     Explicit,
-    /// Chosen among `candidate_count` indexed worktrees; `changed_files` differ between its and the
-    /// target's `HEAD`.
+    /// Chosen among `candidate_count` indexed worktrees by `basis`; `changed_files` differ between its
+    /// and the target's `HEAD`.
     Automatic {
         changed_files: usize,
         candidate_count: usize,
+        basis: DonorChoiceBasis,
     },
 }
 
@@ -229,7 +230,8 @@ fn choose_donor_worktree(request: &WorktreeRelocationRequest, target_root: &Path
     let target_head = GitRepo::new(target_root).head().context("reading the target's HEAD")?;
     let choice = find_donor(target_root, &target_head, |candidate| preview_target_index(request, candidate, target_root))?;
     let donor = choice.donor;
-    let selection = DonorSelection::Automatic { changed_files: donor.changed_files, candidate_count: choice.candidate_count };
+    let selection =
+        DonorSelection::Automatic { changed_files: donor.changed_files, candidate_count: choice.candidate_count, basis: choice.basis };
     Ok(ResolvedDonor { root: donor.root, given_root: donor.listed_root, head: Some(donor.head), selection })
 }
 
@@ -470,15 +472,15 @@ impl fmt::Display for WorktreeRelocationReport {
 }
 
 fn describe_selection(selection: DonorSelection) -> String {
-    match selection {
-        DonorSelection::Explicit => String::new(),
-        DonorSelection::Automatic { changed_files, candidate_count: 1 } => {
-            format!(" (the only indexed worktree, {changed_files} files differ)")
-        }
-        DonorSelection::Automatic { changed_files, candidate_count } => {
-            format!(" (least reindexing of {candidate_count} indexed worktrees, {changed_files} files differ)")
-        }
-    }
+    let DonorSelection::Automatic { changed_files, candidate_count, basis } = selection else {
+        return String::new();
+    };
+    let reason = match basis {
+        DonorChoiceBasis::OnlyCandidate => "the only indexed worktree".to_string(),
+        DonorChoiceBasis::LeastReindexing => format!("least reindexing of {candidate_count} indexed worktrees"),
+        DonorChoiceBasis::FewestChangedFiles => format!("fewest changed files of {candidate_count} indexed worktrees"),
+    };
+    format!(" ({reason}, {changed_files} files differ)")
 }
 
 fn describe_shards(index: &IndexRelocationReport) -> String {

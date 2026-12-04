@@ -26,6 +26,9 @@ const ERROR_EXIT_CODE: i32 = 2;
 const DIFF_TARGET_ROOT: &str = "/work/wt";
 const FOREIGN_HOOK: &str = "#!/bin/sh\necho foreign hook\n";
 const HOOK_MODE: u32 = 0o755;
+/// A directory mode that lets nobody but root list the directory.
+const UNREADABLE_DIR_MODE: u32 = 0o000;
+const READABLE_DIR_MODE: u32 = 0o755;
 const PERMISSION_BITS: u32 = 0o777;
 /// Start of the fixture header's shard name, which relocation changes after it.
 const HEADER_SHARD_PREFIX: &str = "h0.h.";
@@ -208,6 +211,48 @@ fn relocate_warns_about_donor_without_cdb_only_when_target_has_none() {
     assert_eq!(run_with_target_cdb.exit_code, SUCCESS_EXIT_CODE, "{}", run_with_target_cdb.stderr);
     assert_contains(&run_with_target_cdb.stdout, "cdb:      donor has none\n");
     assert!(!run_with_target_cdb.stderr.contains("will not use the index"), "{}", run_with_target_cdb.stderr);
+}
+
+#[test]
+fn relocate_falls_back_to_fewest_changed_files_when_no_donor_can_be_scored() {
+    let repos = repos_with_complete_and_partial_donor();
+    let index_dir = repos.worktree.join(INDEX_RELATIVE_DIR);
+    fs::create_dir_all(&index_dir).unwrap();
+    fs::set_permissions(&index_dir, fs::Permissions::from_mode(UNREADABLE_DIR_MODE)).unwrap();
+    // Root reads the directory anyway, so the scoring cannot fail.
+    let is_unreadable = fs::read_dir(&index_dir).is_err();
+
+    let run = run_tool(&repos.worktree, &["relocate", "--dry-run"]);
+    fs::set_permissions(&index_dir, fs::Permissions::from_mode(READABLE_DIR_MODE)).unwrap();
+
+    if !is_unreadable {
+        return;
+    }
+    assert_eq!(run.exit_code, SUCCESS_EXIT_CODE, "{}", run.stderr);
+    let partial = repos.base.join("partial");
+    assert_contains(&run.stderr, "cannot predict what clangd reindexes with any of the 2 indexed worktrees as donor (");
+    assert_contains(&run.stderr, &format!("{}: ", repos.main.display()));
+    assert_contains(&run.stderr, "); choosing the one whose HEAD differs from the target's in the fewest files\n");
+    assert_contains(
+        &run.stdout,
+        &format!("donor:    {} (fewest changed files of 2 indexed worktrees, 0 files differ)\n", partial.display()),
+    );
+}
+
+#[test]
+fn relocate_fails_when_git_cannot_compare_any_donor_with_target() {
+    let repos = indexed_repo_with_worktree();
+    fs::write(repos.main.join("src/tu0.cpp"), "// changed\n").unwrap();
+    git(&repos.main, &["commit", "--quiet", "--all", "--message=Change a TU"]);
+    let main_head = git(&repos.main, &["rev-parse", "HEAD"]);
+    let (object_dir, object_file) = main_head.trim_end().split_at(2);
+    fs::remove_file(repos.main.join(".git/objects").join(object_dir).join(object_file)).unwrap();
+
+    let run = run_tool(&repos.worktree, &["relocate", "--dry-run"]);
+
+    assert_eq!(run.exit_code, ERROR_EXIT_CODE, "{}", run.stderr);
+    assert_contains(&run.stderr, &format!("skipping donor candidate {}: ", repos.main.display()));
+    assert_contains(&run.stderr, "has a clangd index in .cache/clangd/index; pass --from DONOR_ROOT");
 }
 
 #[test]
