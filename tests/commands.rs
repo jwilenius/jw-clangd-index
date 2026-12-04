@@ -226,6 +226,7 @@ fn relocate_falls_back_to_fewest_changed_files_when_no_donor_can_be_scored() {
     fs::set_permissions(&index_dir, fs::Permissions::from_mode(READABLE_DIR_MODE)).unwrap();
 
     if !is_unreadable {
+        eprintln!("skipped: root can read the unreadable index directory");
         return;
     }
     assert_eq!(run.exit_code, SUCCESS_EXIT_CODE, "{}", run.stderr);
