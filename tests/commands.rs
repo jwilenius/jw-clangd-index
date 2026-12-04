@@ -192,6 +192,25 @@ fn relocate_predicts_from_target_cdb_when_donor_has_none() {
 }
 
 #[test]
+fn relocate_warns_about_donor_without_cdb_only_when_target_has_none() {
+    let repos = repos_with_complete_and_partial_donor();
+    let partial = repos.base.join("partial");
+    fs::remove_file(partial.join(CDB_RELATIVE_PATH)).unwrap();
+    let args = ["relocate", "--dry-run", "--from", partial.to_str().unwrap()];
+
+    let run_without_target_cdb = run_tool(&repos.worktree, &args);
+    write_cdb_of(&repos.worktree, &DONOR_CHOICE_TUS);
+    let run_with_target_cdb = run_tool(&repos.worktree, &args);
+
+    let warning = "the donor has no compile_commands.json to relocate; clangd will not use the index until the target has one";
+    assert_eq!(run_without_target_cdb.exit_code, SUCCESS_EXIT_CODE, "{}", run_without_target_cdb.stderr);
+    assert_contains(&run_without_target_cdb.stderr, warning);
+    assert_eq!(run_with_target_cdb.exit_code, SUCCESS_EXIT_CODE, "{}", run_with_target_cdb.stderr);
+    assert_contains(&run_with_target_cdb.stdout, "cdb:      donor has none\n");
+    assert!(!run_with_target_cdb.stderr.contains("will not use the index"), "{}", run_with_target_cdb.stderr);
+}
+
+#[test]
 fn relocate_chooses_partial_donor_that_completes_shards_target_holds() {
     let repos = repos_with_complete_and_partial_donor();
     write_fresh_tu_shards(&repos.worktree, &DONOR_CHOICE_TUS[1..]);

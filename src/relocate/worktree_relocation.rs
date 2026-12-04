@@ -362,7 +362,7 @@ fn warn_about_cdb(outcome: &CdbOutcome, target_root: &Path) {
                 target_root.display()
             )
         }
-        CdbOutcome::DonorCdbMissing => {
+        CdbOutcome::DonorCdbMissing if find_cdb(target_root).is_none() => {
             log::warn!("the donor has no compile_commands.json to relocate; clangd will not use the index until the target has one")
         }
         CdbOutcome::SkippedLink { link, reason } => {
@@ -379,7 +379,10 @@ fn warn_about_cdb(outcome: &CdbOutcome, target_root: &Path) {
         CdbOutcome::KeptTracked(path) => {
             log::warn!("git tracks {}, so the relocated compile_commands.json does not replace it", path.display())
         }
-        CdbOutcome::NotRequested { is_target_cdb_present: true } | CdbOutcome::KeptExisting(_) | CdbOutcome::Written(_) => {}
+        CdbOutcome::NotRequested { is_target_cdb_present: true }
+        | CdbOutcome::DonorCdbMissing
+        | CdbOutcome::KeptExisting(_)
+        | CdbOutcome::Written(_) => {}
     }
 }
 
