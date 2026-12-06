@@ -89,7 +89,10 @@ pub fn find_donor(
 ) -> Result<DonorChoice> {
     let candidates = list_candidates(target_root, target_head)?;
     let Some(choice) = choose_donor(candidates, load_target_index) else {
-        bail!("no other worktree of {} has a clangd index in {INDEX_RELATIVE_DIR}; pass --from DONOR_ROOT", target_root.display());
+        bail!(
+            "no other worktree of {} has a clangd index in {INDEX_RELATIVE_DIR} and a HEAD that git can compare with the target's; pass --from DONOR_ROOT",
+            target_root.display()
+        );
     };
     Ok(choice)
 }

@@ -253,7 +253,10 @@ fn relocate_fails_when_git_cannot_compare_any_donor_with_target() {
 
     assert_eq!(run.exit_code, ERROR_EXIT_CODE, "{}", run.stderr);
     assert_contains(&run.stderr, &format!("skipping donor candidate {}: ", repos.main.display()));
-    assert_contains(&run.stderr, "has a clangd index in .cache/clangd/index; pass --from DONOR_ROOT");
+    assert_contains(
+        &run.stderr,
+        "has a clangd index in .cache/clangd/index and a HEAD that git can compare with the target's; pass --from DONOR_ROOT",
+    );
 }
 
 #[test]

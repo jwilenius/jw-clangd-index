@@ -23,7 +23,7 @@ const UNKNOWN_JSON_FLAG_STDERR =
   "For more information, try '--help'.\n";
 const NO_DONOR_STDERR =
   "[WARN ] cannot read the donor's HEAD\n" +
-  "error: no other worktree of /work/feature has a clangd index in .cache/clangd/index; pass --from DONOR_ROOT\n";
+  "error: no other worktree of /work/feature has a clangd index in .cache/clangd/index and a HEAD that git can compare with the target's; pass --from DONOR_ROOT\n";
 
 function exited(exitCode: number, stdout: string, stderr = ""): ProcessResult {
   return { kind: "exited", exitCode, stdout, stderr };
@@ -37,7 +37,10 @@ describe("findCliFailure", () => {
   it("takes the message of the CLI's error line", () => {
     const failure = findCliFailure(exited(2, "", NO_DONOR_STDERR));
 
-    assert.equal(failure, "no other worktree of /work/feature has a clangd index in .cache/clangd/index; pass --from DONOR_ROOT");
+    assert.equal(
+      failure,
+      "no other worktree of /work/feature has a clangd index in .cache/clangd/index and a HEAD that git can compare with the target's; pass --from DONOR_ROOT",
+    );
   });
 
   it("names the exit code without an error line", () => {
